@@ -1,0 +1,6 @@
+# Commit messages in this repository are written in English.
+commit:
+  language: en
+  body_mode: auto
+  ai_footer: off
+  template: "{type}({scope}): {subject}"
