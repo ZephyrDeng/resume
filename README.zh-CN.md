@@ -18,8 +18,12 @@ resume 结账页 白屏      # 匹配标题、路径、分支和对话正文
 ## 安装
 
 ```bash
-go install github.com/ZephyrDeng/resume@latest
+mkdir -p ~/.local/bin && curl -fsSL "https://github.com/ZephyrDeng/resume/releases/latest/download/resume_$(uname -s)_$(uname -m).tar.gz" | tar -xz -C ~/.local/bin resume
 ```
+
+确认 `~/.local/bin` 在 `PATH` 里。更新时再运行一次即可。装了 Go 的话，也可以用 `go install github.com/ZephyrDeng/resume@latest`。
+
+macOS 版没有做苹果公证。用上面的命令安装不受影响；用浏览器下载的会被拦下，先运行 `xattr -d com.apple.quarantine resume`。
 
 首次运行要建索引，7000 个会话约 20 秒；之后每次搜索约 0.2 秒。
 

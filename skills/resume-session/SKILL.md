@@ -5,7 +5,11 @@ description: 用 resume CLI 找回本机过去的 Claude Code / Codex / pi / Ant
 
 # resume-session
 
-先确认 `command -v resume` 有输出；没有就告诉用户安装方法：`go install github.com/ZephyrDeng/resume@latest`（需要 Go）。
+先确认 `command -v resume` 有输出；没有就把安装命令给用户，并提醒 `~/.local/bin` 要在 `PATH` 里：
+
+```bash
+mkdir -p ~/.local/bin && curl -fsSL "https://github.com/ZephyrDeng/resume/releases/latest/download/resume_$(uname -s)_$(uname -m).tar.gz" | tar -xz -C ~/.local/bin resume
+```
 
 始终带 `--json`、`--show` 或 `-o`。只写 `resume 关键词` 在终端里会打开等人按键的选择器，你会卡住。
 

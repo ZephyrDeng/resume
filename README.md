@@ -19,8 +19,12 @@ In a terminal this opens a picker: Enter resumes the session right there. Agents
 ## Install
 
 ```bash
-go install github.com/ZephyrDeng/resume@latest
+mkdir -p ~/.local/bin && curl -fsSL "https://github.com/ZephyrDeng/resume/releases/latest/download/resume_$(uname -s)_$(uname -m).tar.gz" | tar -xz -C ~/.local/bin resume
 ```
+
+Make sure `~/.local/bin` is on your `PATH`. Run the same command again to update. With Go installed, `go install github.com/ZephyrDeng/resume@latest` works too.
+
+The macOS binaries are not notarized. The command above is unaffected, but a copy downloaded in a browser is blocked until you run `xattr -d com.apple.quarantine resume`.
 
 The first run builds an index, which takes about 20 seconds for 7,000 sessions. Later searches take about 0.2 seconds.
 
