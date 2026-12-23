@@ -284,7 +284,7 @@ func autoRank(db *sql.DB, q string) error {
 		ids = append(ids, strconv.FormatInt(s.row, 10))
 	}
 	me, err := quotedSelf()
-	fmt.Println("reload-sync:" + me + " --ranked -- " + strings.Join(ids, ",") + " {q}")
+	fmt.Println("reload:" + me + " --ranked -- " + strings.Join(ids, ",") + " {q}")
 	return err
 }
 
@@ -306,8 +306,8 @@ func pick(db *sql.DB, q string, live map[string]pane) error {
 	args := []string{"--disabled", "--multi", "--query", q, "--delimiter", "\t", "--with-nth", "2..", "--header-lines", "1",
 		"--expect", "ctrl-o", "--layout", "reverse", "--prompt", "找会话 > ",
 		"--preview", me + " --preview -- {1} {q}", "--preview-window", "down,55%,wrap"}
-	if jevURL != "" {
-		args = append(args, "--bind", "ctrl-r:bg-cancel+change-footer()+reload-sync:"+me+" --jev-rows -- {q}")
+	if jevURL != "" { // 不用 reload-sync：fzf 0.76 有时会漏刷新首行，看不到「已由 Jev 重排」
+		args = append(args, "--bind", "ctrl-r:bg-cancel+change-footer()+reload:"+me+" --jev-rows -- {q}")
 	}
 	if auto { // 先显示本地排序，停顿后 Jev 在后台重排，答完再换上
 		refill = "bg-cancel+change-footer()+bg-transform(" + me + " --auto-rank -- {q})+" + refill
