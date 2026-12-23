@@ -83,11 +83,14 @@ Claude Code and Codex store the branch in their session files. pi and agy do not
 export RESUME_JEV_URL=https://api.typesafe.ai   # or a compatible gateway
 export RESUME_JEV_KEY=…
 export RESUME_JEV_MODEL=jev-latest              # default
+export RESUME_JEV_DELAY=300ms                   # default; any duration such as 1s, or manual
 ```
 
-It is called for searches with two or more words and on Ctrl-R, never while you type. If it fails or takes over 3 seconds, you get the local order and the reason.
+In the picker, local results show up at once and Jev reorders them after you stop typing for `RESUME_JEV_DELAY`. Typing, moving the cursor or marking a session cancels it, so the list never changes while you are choosing. With `manual` it runs only on Ctrl-R. `--json` and piped output always use it.
 
-**This sends conversation text to that service**: title, project folder, date, the first 140 characters and the best matching passage (about 200) of 40 sessions, around 9,000 tokens per search. Common key and password formats are masked first, but that cannot catch everything.
+Single-word searches skip it, except on Ctrl-R. If it fails or takes over 3 seconds, you get the local order and the reason.
+
+**This sends conversation text to that service**: title, project folder, date, the first 140 characters and the best matching passage (about 200) of 40 sessions, around 9,000 tokens each time it runs. Common key and password formats are masked first, but that cannot catch everything.
 
 Measured with Jev 1.16 on 161 queries against the author's own history, with titles removed from the index:
 
@@ -95,6 +98,27 @@ Measured with Jev 1.16 on 161 queries against the author's own history, with tit
 |---|---|---|
 | First three words of the title | 39% → 51% | 57% → 68% |
 | Project name + two words | 43% → 60% | 70% → 83% |
+
+## Benchmark
+
+[LongMemEval-S](https://github.com/xiaowu0162/LongMemEval) (ICLR 2025) asks questions whose answers sit in past chat sessions. All 19,195 sessions are written as Claude Code files, and each tool searches for 470 questions with a temporary home directory. A question counts as found when a session holding its answer is in the top results. "Three words" keeps only the three rarest words of the question, closer to what people type.
+
+| All 19,195 sessions | Query | Top 1 | Top 5 | Top 10 | Median time |
+|---|---|---|---|---|---|
+| **resume** | full question | **28.5%** | **50.4%** | **58.7%** | 625 ms |
+| [fast-resume](https://github.com/angristan/fast-resume) 2.17.0 | full question | 19.8% | 40.6% | 52.1% | **202 ms** |
+| Plain BM25 | full question | 25.5% | 47.4% | 56.0% | – |
+| **resume** | three words | **22.3%** | **45.3%** | **52.8%** | 325 ms |
+| fast-resume 2.17.0 | three words | 18.1% | 37.4% | 44.7% | **182 ms** |
+| Plain BM25 | three words | **22.3%** | 40.6% | 51.3% | – |
+
+With only the roughly 48 sessions that belong to each question, as in the paper, all three are close: top 5 is 95.7%, 94.7% and 96.8% for the full question.
+
+Measured on an Apple M4 on 2026-12-23, without Jev and without network access. These are everyday English chats, not coding sessions, so treat the numbers as a comparison between tools. The paper reports its retrieval scores on a larger variant of the dataset, so they are not comparable. To reproduce (277 MB download, about 2 GB of disk; `-haystack` runs the small setup):
+
+```bash
+go run ./bench -dir /tmp/bench -fr "$(which fr)"
+```
 
 ## Files
 
@@ -113,7 +137,7 @@ If you move old sessions elsewhere, set `RESUME_ARCHIVE` to a directory with `co
 ## Development
 
 ```bash
-go test .   # uses a temporary HOME and fake agents
+go test ./...   # uses a temporary HOME and fake agents
 ```
 
 MIT. Built on [fzf](https://github.com/junegunn/fzf) and [modernc.org/sqlite](https://gitlab.com/cznic/sqlite). Independent project, not affiliated with the agents or services named here.
