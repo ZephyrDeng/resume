@@ -25,6 +25,9 @@ import (
 // 用临时 HOME 端到端跑 CLI：测试程序带着 RESUME_CLI=1 重新执行自己，就是 resume 本身
 func TestMain(m *testing.M) {
 	if os.Getenv("RESUME_CLI") != "" {
+		if d, err := time.ParseDuration(os.Getenv("MARKS_WITHIN")); err == nil {
+			marksWithin = d
+		}
 		main()
 		return
 	}
@@ -35,7 +38,8 @@ func TestMain(m *testing.M) {
 		}
 		defer os.RemoveAll(fakes)
 		// 假 rex 只记录参数；会话 1 当作正在 pane 里跑
-		scripts := map[string]string{"rex": `case "$1 $2" in
+		scripts := map[string]string{"rex": `[ -n "$REX_SLOW" ] && sleep "$REX_SLOW"
+case "$1 $2" in
   "session ls") echo '{"sessions":[{"session_id":"session:s","label":"工作"}]}';;
   "block ls") echo '{"blocks":[{"block_id":"block:b"}]}';;
   "block call") [ "$3 $4" = "-s session:s" ] && echo '{"records":[{"command":["claude","--resume","` + id(1) + `"]}]}';;
@@ -444,6 +448,24 @@ func Test选择器打开就有列表_选中即恢复(t *testing.T) {
 	w := newWorld(t)
 	w.env = append(w.env, "FZF_DEFAULT_OPTS=--bind=load:accept") // 列表加载完就回车
 	w.match(w.pick("画架构图"), "假的 agy --conversation "+id(6))
+}
+
+func Test选择器不等Rex_答完再补标记(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.env = append(w.env, "REX_SLOW=.5") // 问三轮，共 1.5 秒
+	const title, esc = "排查 100%_失败", "\x1b"
+	for within, steps := range map[string][]string{
+		"20s":   {until + "在跑", esc},
+		"300ms": {until + title, "2500ms", "订", until + "在跑", esc}, // 答得太晚就不动列表，按键后才有
+	} {
+		w.env = append(w.env, "MARKS_WITHIN="+within)
+		out := w.pick("", steps...)
+		first, _, _ := strings.Cut(out, "在跑")
+		if !strings.Contains(first, title) || strings.Contains(first, "订\x1b") != (within == "300ms") {
+			t.Errorf("时限 %s：标记出现之前的画面不对\n%q", within, first[max(0, len(first)-900):])
+		}
+	}
 }
 
 func Test选择器停顿后自动重排(t *testing.T) {

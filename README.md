@@ -13,7 +13,7 @@ In a terminal this opens a picker: Enter resumes the session right there. Agents
 
 - One binary with SQLite and fzf built in. macOS and Linux.
 - Everything is local. Nothing leaves your machine unless you turn on [Jev reranking](#optional-jev-reranking).
-- Partial matches work: get one word wrong and the session still shows up. Chinese is supported.
+- Partial matches work: get one word wrong and the session still shows up. Chinese, Japanese and Korean are supported.
 - CLI messages are currently in Chinese.
 
 ## Install
@@ -26,7 +26,7 @@ Make sure `~/.local/bin` is on your `PATH`. Run the same command again to update
 
 The macOS binaries are not notarized. The command above is unaffected, but a copy downloaded in a browser is blocked until you run `xattr -d com.apple.quarantine resume`.
 
-The first run builds an index, which takes about 20 seconds for 7,000 sessions. Later searches take about 0.2 seconds.
+The first run builds an index, which takes about 5 seconds for 2,200 coding sessions on an Apple M4. Later searches take about 0.1 seconds.
 
 ## For agents
 
@@ -105,26 +105,37 @@ Measured with Jev 1.16 on 161 queries against the author's own history, with tit
 
 | All 19,195 sessions | Query | Top 1 | Top 5 | Top 10 | Median time |
 |---|---|---|---|---|---|
-| **resume** | full question | **28.5%** | **50.4%** | **58.7%** | 625 ms |
-| [fast-resume](https://github.com/angristan/fast-resume) 2.17.0 | full question | 19.8% | 40.6% | 52.1% | **202 ms** |
+| **resume** | full question | **29.4%** | **50.6%** | **58.5%** | **163 ms** |
+| [fast-resume](https://github.com/angristan/fast-resume) 2.17.0 | full question | 20.0% | 40.6% | 52.1% | 489 ms |
 | Plain BM25 | full question | 25.5% | 47.4% | 56.0% | – |
-| **resume** | three words | **22.3%** | **45.3%** | **52.8%** | 325 ms |
-| fast-resume 2.17.0 | three words | 18.1% | 37.4% | 44.7% | **182 ms** |
-| Plain BM25 | three words | **22.3%** | 40.6% | 51.3% | – |
+| **resume** | three words | **22.6%** | **44.9%** | **53.2%** | **135 ms** |
+| fast-resume 2.17.0 | three words | 18.5% | 37.4% | 44.7% | 463 ms |
+| Plain BM25 | three words | 22.3% | 40.6% | 51.3% | – |
 
 With only the roughly 48 sessions that belong to each question, as in the paper, all three are close: top 5 is 95.7%, 94.7% and 96.8% for the full question.
 
-Measured on an Apple M4 on 2026-12-23, without Jev and without network access. These are everyday English chats, not coding sessions, so treat the numbers as a comparison between tools. The paper reports its retrieval scores on a larger variant of the dataset, so they are not comparable. To reproduce (277 MB download, about 2 GB of disk; `-haystack` runs the small setup):
+Measured on a 2019 MacBook Pro (Intel i9-9880H) on 2026-12-24, without Jev and without network access. The time covers the whole command, including the check for new sessions. These are everyday English chats, not coding sessions, so treat the numbers as a comparison between tools. The paper reports its retrieval scores on a larger variant of the dataset, so they are not comparable. To reproduce (277 MB download, about 2 GB of disk; `-haystack` runs the small setup):
 
 ```bash
 go run ./bench -dir /tmp/bench -fr "$(which fr)"
 ```
 
+## resume or fast-resume?
+
+[fast-resume](https://github.com/angristan/fast-resume) does the same job for 14 agents instead of 4. It also tolerates typos, filters by agent, directory and date, and installs from Homebrew, Nix or npm. Its picker is also faster: on the machine above the list appears after 37 ms against 119 ms, and each keystroke takes 36 ms against 69 ms.
+
+Choose `resume` if any of these matter to you:
+
+- **Deleted worktrees.** `resume` recreates them. fast-resume cannot resume a session whose directory is gone ([#87](https://github.com/angristan/fast-resume/issues/87)).
+- **Searching in Chinese.** We searched the author's own 2,217 sessions for three words taken from an earlier message. When the message contained Chinese, the right session was in the top 5 81% of the time, against 31% for fast-resume. For English messages it was 25% against 20%.
+- **Rex.** A session that is already running gets focus instead of being opened a second time.
+- **Archived sessions.** Sessions moved to another disk stay searchable, even compressed ones.
+
 ## Files
 
 | Path | Contents |
 |---|---|
-| `~/.cache/resume/index.db` | Index, including conversation text; readable only by you. Safe to delete, it is rebuilt. |
+| `~/.cache/resume/` | Index, including conversation text; readable only by you. Safe to delete, it is rebuilt. |
 | `~/.local/share/resume/notes.db` | Recorded branches and commits. Cannot be rebuilt. |
 
 If you move old sessions elsewhere, set `RESUME_ARCHIVE` to a directory with `codex/` and `pi/` subfolders laid out like the originals (`.jsonl` or `.jsonl.zst`) and a `MANIFEST.tsv`. The folder is rescanned whenever that file changes, and an archived session is copied back when you resume it.

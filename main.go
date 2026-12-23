@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"runtime/debug"
 	"slices"
@@ -126,18 +127,18 @@ func cli(args []string) error {
 	if err := refreshTrees(db); err != nil {
 		return err
 	}
-	interactive := cmd == "" && term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
-	if cmd == "--json" || (cmd == "" && !interactive) {
-		return list(db, q, func() map[string]pane { <-asked; return live }, cmd == "--json")
-	}
-	<-asked
+	waitLive := func() map[string]pane { <-asked; return live }
+	interactive := term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
 	switch {
 	case cmd == "-o":
-		return openAll(db, words, live, true)
+		return openAll(db, words, waitLive(), true)
 	case cmd == "--show":
+		<-asked
 		return show()
+	case cmd == "" && interactive:
+		return pick(db, q, waitLive)
 	}
-	return pick(db, q, live)
+	return list(db, q, waitLive, cmd == "--json")
 }
 
 func openAll(db *sql.DB, ids []string, live map[string]pane, inWindow bool) error {
@@ -293,17 +294,44 @@ func quotedSelf() (string, error) {
 	return "'" + strings.ReplaceAll(exe, "'", `'\''`) + "'", err
 }
 
-func pick(db *sql.DB, q string, live map[string]pane) error {
+var marksWithin = 300 * time.Millisecond
+
+// Rex 要 0.1 秒左右才答得出哪些会话在跑。列表不等它，答完再经 socket 让 fzf 执行 reload，补上标记。
+// 超过 within 就等下次按键再补：那时人可能已经在挑了，列表不能在手底下变
+func markRunning(sock, reload string, within time.Duration, waitLive func() map[string]pane) {
+	start, live := time.Now(), waitLive()
+	state, _ := json.Marshal(live)
+	os.Setenv(liveEnv, string(state))
+	for len(live) > 0 && time.Since(start) < within {
+		c, err := net.Dial("unix", sock)
+		if err != nil { // fzf 还没开始听
+			time.Sleep(5 * time.Millisecond)
+			continue
+		}
+		defer c.Close()
+		fmt.Fprintf(c, "POST / HTTP/1.1\r\nContent-Length: %d\r\nX-Api-Key: %s\r\n\r\n%s", len(reload), os.Getenv("FZF_API_KEY"), reload)
+		io.Copy(io.Discard, c)
+		return
+	}
+}
+
+func pick(db *sql.DB, q string, waitLive func() map[string]pane) error {
 	me, err := quotedSelf()
 	if err != nil {
 		return err
 	}
-	auto := jevURL != "" && jevDelay != "manual"
-	if wait, err := time.ParseDuration(jevDelay); auto && (err != nil || wait < 0) {
-		return fmt.Errorf("RESUME_JEV_DELAY=%s 不对，要写成 300ms、1s 这样的时间，或 manual", jevDelay)
+	auto, within := jevURL != "" && jevDelay != "manual", marksWithin
+	if auto {
+		wait, err := time.ParseDuration(jevDelay)
+		if err != nil || wait < 0 {
+			return fmt.Errorf("RESUME_JEV_DELAY=%s 不对，要写成 300ms、1s 这样的时间，或 manual", jevDelay)
+		}
+		within = min(within, wait) // 补标记会换回本地排序，所以要赶在 Jev 重排之前
 	}
-	refill := "reload:" + me + " --rows -- {q}"
+	reload := "reload:" + me + " --rows -- {q}"
+	refill := reload
 	args := []string{"--disabled", "--multi", "--query", q, "--delimiter", "\t", "--with-nth", "2..", "--header-lines", "1",
+		"--with-shell", "sh -c", // 默认用 $SHELL：每次按键都要读一遍 .zshenv，而且 fish 的引号规则不同
 		"--expect", "ctrl-o", "--layout", "reverse", "--prompt", "找会话 > ",
 		"--preview", me + " --preview -- {1} {q}", "--preview-window", "down,55%,wrap"}
 	if jevURL != "" { // 不用 reload-sync：fzf 0.76 有时会漏刷新首行，看不到「已由 Jev 重排」
@@ -318,18 +346,22 @@ func pick(db *sql.DB, q string, live map[string]pane) error {
 		}
 	}
 	args = append(args, "--bind", "start:"+refill, "--bind", "change:"+refill)
+	dir, _ := os.MkdirTemp("", "resume-")
+	defer os.RemoveAll(dir)
+	sock := dir + "/fzf.sock"
+	if dir != "" && len(sock) < 104 { // macOS 对 socket 路径长度的上限。听不了也能用，标记等下次按键再补
+		args = append(args, "--listen="+sock)
+	}
 	opts, err := fzf.ParseOptions(true, args)
 	if err != nil {
 		return err
 	}
-	state, err := json.Marshal(live)
-	if err != nil {
-		return err
-	}
-	os.Setenv(liveEnv, string(state))
 	var out []string
 	opts.Printer = func(s string) { out = append(out, s) }
-	if _, err := fzf.Run(opts); err != nil {
+	go markRunning(sock, reload, within, waitLive)
+	_, err = fzf.Run(opts)
+	os.RemoveAll(dir) // 下面可能直接换成 agent 进程，defer 不会执行
+	if err != nil {
 		return err
 	}
 	if len(out) < 2 { // 第一项是按下的键；没有选中任何会话
@@ -340,7 +372,7 @@ func pick(db *sql.DB, q string, live map[string]pane) error {
 		id, _, _ := strings.Cut(l, "\t")
 		ids = append(ids, id)
 	}
-	return openAll(db, ids, live, out[0] == "ctrl-o" || len(ids) > 1)
+	return openAll(db, ids, waitLive(), out[0] == "ctrl-o" || len(ids) > 1)
 }
 
 // pi 扩展和 agy hook 在会话开始、每轮结束时调用，stdin 是它们给的 JSON
