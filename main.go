@@ -11,6 +11,7 @@ import (
 	"os"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -55,7 +56,7 @@ func cli(args []string) error {
 		if a == "-h" {
 			a = "--help"
 		}
-		if !slices.Contains([]string{"--help", "--version", "--skill", "--json", "--show", "-o", "--hook", "--rows", "--jev-rows", "--preview"}, a) {
+		if !slices.Contains([]string{"--help", "--version", "--skill", "--json", "--show", "-o", "--hook", "--rows", "--jev-rows", "--auto-rank", "--ranked", "--preview"}, a) {
 			return fmt.Errorf("不认识的选项 %s（要搜它就写成 -- %s）\n\n%s", a, a, usage)
 		}
 		if cmd != "" && cmd != a {
@@ -102,28 +103,41 @@ func cli(args []string) error {
 	switch cmd { // 选择器每次按键都会调用，跳过更新索引
 	case "--rows", "--jev-rows":
 		json.Unmarshal([]byte(os.Getenv(liveEnv)), &live)
-		return rows(db, q, live, cmd == "--jev-rows")
+		return rows(db, q, live, nil, cmd == "--jev-rows")
+	case "--auto-rank":
+		return autoRank(db, q)
+	case "--ranked": // 第一个参数是 Jev 排好的行号
+		json.Unmarshal([]byte(os.Getenv(liveEnv)), &live)
+		return rows(db, strings.Join(words[1:], " "), live, strings.Split(words[0], ","), false)
 	case "--preview":
 		json.Unmarshal([]byte(os.Getenv(liveEnv)), &live)
 		return show()
 	}
 
+	indexed, asked := make(chan struct{}), make(chan struct{})
+	go func() {
+		live = liveSessions(db, indexed) // 问 Rex 约 0.1 秒，和下面两步同时做
+		close(asked)
+	}()
 	if err := refresh(db); err != nil {
 		return err
 	}
+	close(indexed)
 	if err := refreshTrees(db); err != nil {
 		return err
 	}
-	live = liveSessions(db)
+	interactive := cmd == "" && term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
+	if cmd == "--json" || (cmd == "" && !interactive) {
+		return list(db, q, func() map[string]pane { <-asked; return live }, cmd == "--json")
+	}
+	<-asked
 	switch {
 	case cmd == "-o":
 		return openAll(db, words, live, true)
 	case cmd == "--show":
 		return show()
-	case cmd == "" && term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd())):
-		return pick(db, q, live)
 	}
-	return list(db, q, live, cmd == "--json")
+	return pick(db, q, live)
 }
 
 func openAll(db *sql.DB, ids []string, live map[string]pane, inWindow bool) error {
@@ -152,11 +166,12 @@ type item struct {
 	Excerpts []string `json:"excerpts"`
 }
 
-func list(db *sql.DB, q string, live map[string]pane, asJSON bool) error {
+func list(db *sql.DB, q string, waitLive func() map[string]pane, asJSON bool) error {
 	found, err := search(db, q, jevCandidates)
 	if err != nil {
 		return err
 	}
+	live := waitLive()
 	found = slices.DeleteFunc(found, func(s *session) bool { return self(s.id, live) })
 	if len(found) == 0 && !asJSON {
 		fmt.Println("没有匹配的会话")
@@ -211,12 +226,22 @@ func list(db *sql.DB, q string, live map[string]pane, asJSON bool) error {
 }
 
 // 选择器的内容：首行是固定在顶部的说明，其余每行「id<Tab>展示文字」
-func rows(db *sql.DB, q string, live map[string]pane, jev bool) error {
+func rows(db *sql.DB, q string, live map[string]pane, ranked []string, jev bool) error {
 	found, err := search(db, q, 300)
 	if err != nil {
 		return err
 	}
 	note := ""
+	if ranked != nil {
+		note = "已由 Jev 重排  |  "
+		at := func(s *session) int {
+			if i := slices.Index(ranked, strconv.FormatInt(s.row, 10)); i >= 0 {
+				return i
+			}
+			return len(ranked)
+		}
+		slices.SortStableFunc(found, func(a, b *session) int { return at(a) - at(b) })
+	}
 	if jev {
 		note = "已由 Jev 重排  |  "
 		if err := rerank(db, q, found); err != nil {
@@ -239,22 +264,60 @@ func rows(db *sql.DB, q string, live map[string]pane, jev bool) error {
 	return err
 }
 
-func pick(db *sql.DB, q string, live map[string]pane) error {
+// 选择器在每次按键后放到后台跑，再按键就会被杀掉。停顿够久才问 Jev，然后把要执行的动作打印给 fzf
+func autoRank(db *sql.DB, q string) error {
+	wait, err := time.ParseDuration(jevDelay)
+	if err != nil || !jevWorthwhile(q) {
+		return err
+	}
+	time.Sleep(wait)
+	found, err := search(db, q, 300)
+	if err != nil || len(found) < 2 {
+		return err
+	}
+	if err := rerank(db, q, found); err != nil {
+		fmt.Println("change-footer:Jev 不可用，按本地排序（" + cut(oneLine(err.Error()), 60) + "）")
+		return nil
+	}
+	var ids []string
+	for _, s := range found[:min(len(found), jevCandidates)] {
+		ids = append(ids, strconv.FormatInt(s.row, 10))
+	}
+	me, err := quotedSelf()
+	fmt.Println("reload-sync:" + me + " --ranked -- " + strings.Join(ids, ",") + " {q}")
+	return err
+}
+
+func quotedSelf() (string, error) {
 	exe, err := os.Executable()
+	return "'" + strings.ReplaceAll(exe, "'", `'\''`) + "'", err
+}
+
+func pick(db *sql.DB, q string, live map[string]pane) error {
+	me, err := quotedSelf()
 	if err != nil {
 		return err
 	}
-	me := "'" + strings.ReplaceAll(exe, "'", `'\''`) + "'"
+	auto := jevURL != "" && jevDelay != "manual"
+	if wait, err := time.ParseDuration(jevDelay); auto && (err != nil || wait < 0) {
+		return fmt.Errorf("RESUME_JEV_DELAY=%s 不对，要写成 300ms、1s 这样的时间，或 manual", jevDelay)
+	}
+	refill := "reload:" + me + " --rows -- {q}"
 	args := []string{"--disabled", "--multi", "--query", q, "--delimiter", "\t", "--with-nth", "2..", "--header-lines", "1",
 		"--expect", "ctrl-o", "--layout", "reverse", "--prompt", "找会话 > ",
-		"--bind", "start:reload:" + me + " --rows -- {q}", "--bind", "change:reload:" + me + " --rows -- {q}",
 		"--preview", me + " --preview -- {1} {q}", "--preview-window", "down,55%,wrap"}
 	if jevURL != "" {
-		args = append(args, "--bind", "ctrl-r:reload-sync:"+me+" --jev-rows -- {q}")
+		args = append(args, "--bind", "ctrl-r:bg-cancel+change-footer()+reload-sync:"+me+" --jev-rows -- {q}")
 	}
-	if jevWorthwhile(q) { // 先显示本地排序，Jev 答完再换上
-		args = append(args, "--bind", "load:unbind(load)+reload-sync:"+me+" --jev-rows -- {q}")
+	if auto { // 先显示本地排序，停顿后 Jev 在后台重排，答完再换上
+		refill = "bg-cancel+change-footer()+bg-transform(" + me + " --auto-rank -- {q})+" + refill
+		// 开始移动或勾选就取消重排，免得列表在手底下变了，回车恢复错会话
+		for key, action := range map[string]string{"up": "up", "down": "down", "ctrl-k": "up", "ctrl-j": "down", "ctrl-p": "up", "ctrl-n": "down",
+			"page-up": "page-up", "page-down": "page-down", "tab": "toggle-down", "btab": "toggle-up", "scroll-up": "up", "scroll-down": "down", "left-click": "ignore"} {
+			args = append(args, "--bind", key+":bg-cancel+"+action)
+		}
 	}
+	args = append(args, "--bind", "start:"+refill, "--bind", "change:"+refill)
 	opts, err := fzf.ParseOptions(true, args)
 	if err != nil {
 		return err

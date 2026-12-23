@@ -153,7 +153,8 @@ func openIndex() (*sql.DB, error) {
 	// f 的 rowid = s.rowid * 10000 + 段号
 	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS s(file TEXT PRIMARY KEY, stamp TEXT, id TEXT, agent TEXT, cwd TEXT, branch TEXT, title TEXT, t INTEGER, hidden INTEGER, yolo INTEGER, head TEXT, prompts TEXT, replies TEXT);
 		CREATE INDEX IF NOT EXISTS s_t ON s(t);
-		CREATE VIRTUAL TABLE IF NOT EXISTS f USING fts5(title, mine, reply, content='', contentless_delete=1)`)
+		CREATE VIRTUAL TABLE IF NOT EXISTS f USING fts5(title, mine, reply, content='', contentless_delete=1);
+		CREATE VIRTUAL TABLE IF NOT EXISTS v USING fts5vocab(f, row)`) // v：每个词出现在多少段里
 	return db, err
 }
 

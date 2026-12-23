@@ -22,6 +22,7 @@ var (
 	jevURL   = strings.TrimRight(os.Getenv("RESUME_JEV_URL"), "/") // 不设就不联网，对话内容不出本机
 	jevKey   = os.Getenv("RESUME_JEV_KEY")
 	jevModel = envOr("RESUME_JEV_MODEL", "jev-latest")
+	jevDelay = envOr("RESUME_JEV_DELAY", "300ms") // 选择器里停顿多久自动重排；manual 表示只在按 Ctrl-R 时
 )
 
 const (

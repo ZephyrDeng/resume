@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -128,7 +129,7 @@ func newWorld(t *testing.T) *world {
 	w := &world{T: t, home: home, repo: home + "/code/app", trees: home + "/code/.rex-worktrees/app/proj"}
 	archive := home + "/archive"
 	w.env = []string{"RESUME_CLI=1", "HOME=" + home, "RESUME_ARCHIVE=" + archive, "REX_BLOCK=block:me", "PATH=" + home + "/bin:" + os.Getenv("PATH"),
-		"RESUME_JEV_URL=", "RESUME_JEV_KEY=", "RESUME_JEV_MODEL="} // 测试不得用到开发者自己的配置
+		"RESUME_JEV_URL=", "RESUME_JEV_KEY=", "RESUME_JEV_MODEL=", "RESUME_JEV_DELAY="} // 测试不得用到开发者自己的配置
 	os.MkdirAll(w.repo, 0o755)
 	w.git(w.repo, "init", "-q", "-b", "main")
 	w.git(w.repo, "commit", "-q", "--allow-empty", "-m", "x")
@@ -359,23 +360,79 @@ func Test脱敏(t *testing.T) {
 	}
 }
 
-func Test选择器打开就有列表_选中即恢复(t *testing.T) {
-	t.Parallel()
-	w := newWorld(t)
-	w.env = append(w.env, "TERM=xterm-256color", "SHELL=/bin/sh", "FZF_DEFAULT_OPTS=--bind=load:accept") // 列表加载完就回车
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+// 在伪终端里打开选择器，typed 按给定间隔逐个输入；返回屏幕上出现过的全部内容
+func (w *world) pick(query string, gap time.Duration, typed ...string) string {
+	w.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
-	inTerminal := `stty rows 40 cols 120; exec "$0" 画架构图`
+	inTerminal := `stty rows 40 cols 120; exec "$0" ` + query
 	args := []string{"-q", "/dev/null", "/bin/sh", "-c", inTerminal, os.Args[0]}
 	if runtime.GOOS == "linux" {
 		args = []string{"-q", "-c", strings.ReplaceAll(inTerminal, "$0", os.Args[0]), "/dev/null"}
 	}
 	c := exec.CommandContext(ctx, "script", args...)
-	c.Env, c.WaitDelay = append(os.Environ(), w.env...), time.Second
-	out, _ := c.CombinedOutput()
-	if want := "假的 agy --conversation " + id(6); !strings.Contains(string(out), want) {
-		t.Errorf("没有恢复选中的会话：\n%q", out)
+	c.Env, c.WaitDelay = append(append(os.Environ(), w.env...), "TERM=xterm-256color", "SHELL=/bin/sh"), time.Second
+	keys, err := c.StdinPipe()
+	if err != nil {
+		w.Fatal(err)
 	}
+	go func() {
+		for _, k := range typed {
+			time.Sleep(gap)
+			io.WriteString(keys, k)
+		}
+	}()
+	out, _ := c.CombinedOutput()
+	return string(out)
+}
+
+func Test选择器打开就有列表_选中即恢复(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.env = append(w.env, "FZF_DEFAULT_OPTS=--bind=load:accept") // 列表加载完就回车
+	w.match(w.pick("画架构图", 0), "假的 agy --conversation "+id(6))
+}
+
+func Test选择器停顿后自动重排(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	for n, at := range map[int]string{7: "2026-12-06T00:00:00Z", 9: "2026-12-05T00:00:00Z"} {
+		w.write(fmt.Sprintf("%s/.pi/agent/sessions/x/%d.jsonl", w.home, n), jsonl(M{"type": "session", "id": id(n), "cwd": w.repo}, piMessage(at, "登录 页面 报错")))
+	}
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		io.WriteString(rw, `{"answers":{"pick":{"probabilities":{"s0":0.1,"s1":0.8}}}}`)
+	}))
+	defer srv.Close()
+	base := append(w.env, "RESUME_JEV_URL="+srv.URL)
+	const enter, down = "\r", "\x1b[B"
+	for _, c := range []struct {
+		name, delay, query string
+		gap                time.Duration
+		typed              []string
+		calls              int32
+		opened             int
+	}{
+		{"打开时带多个词，停顿后重排一次", "", "登录 页面", 2 * time.Second, []string{enter}, 1, 9},
+		{"连续打字只在停下后问一次", "700ms", "登录", 200 * time.Millisecond, []string{"", "", "", " ", "页", "面", "", "", "", "", "", "", "", "", "", "", enter}, 1, 9},
+		{"移动光标就取消重排", "1500ms", "登录 页面", time.Second, []string{down, "", enter}, 0, 9},
+		{"manual 不自动重排", "manual", "登录 页面", 2 * time.Second, []string{enter}, 0, 7},
+		{"manual 下 Ctrl-R 仍可重排", "manual", "登录 页面", time.Second, []string{"\x12", "", enter}, 1, 9},
+	} {
+		w.env = append(base, "RESUME_JEV_DELAY="+c.delay)
+		calls.Store(0)
+		out := w.pick(c.query, c.gap, c.typed...)
+		if want := "假的 pi --session " + w.home + fmt.Sprintf("/.pi/agent/sessions/x/%d.jsonl", c.opened); !strings.Contains(out, want) || calls.Load() != c.calls {
+			t.Errorf("%s：调用 %d 次，应为 %d；应打开会话 %d\n%q", c.name, calls.Load(), c.calls, c.opened, out[max(0, len(out)-600):])
+		}
+	}
+	w.env = append(base, "RESUME_JEV_DELAY=快一点")
+	w.match(w.pick("登录", 0), "RESUME_JEV_DELAY=快一点 不对")
+
+	w.env = base
+	srv.Close()
+	w.match(w.pick("登录 页面", 2*time.Second, enter), "Jev 不可用，按本地排序")
 }
 
 func (w *world) json(args ...string) (out []item) {

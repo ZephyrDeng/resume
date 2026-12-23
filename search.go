@@ -1,10 +1,15 @@
 package main
 
 import (
+	"cmp"
 	"database/sql"
+	"errors"
 	"fmt"
 	"regexp"
+	"runtime"
+	"slices"
 	"strings"
+	"sync"
 )
 
 type session struct {
@@ -30,6 +35,7 @@ func (s *session) fields() []any {
 type hit struct {
 	row  int64
 	tier int
+	t    int64
 }
 
 func hits(db *sql.DB, query string, args ...any) (out []hit, err error) {
@@ -40,7 +46,7 @@ func hits(db *sql.DB, query string, args ...any) (out []hit, err error) {
 	defer rows.Close()
 	for rows.Next() {
 		var h hit
-		if err := rows.Scan(&h.row, &h.tier); err != nil {
+		if err := rows.Scan(&h.row, &h.tier, &h.t); err != nil {
 			return nil, err
 		}
 		out = append(out, h)
@@ -53,7 +59,9 @@ var likeEscape = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 // 第一路：所有词都字面命中。标题、路径、分支命中的在前，然后是你说过的话、agent 的回复，同档按最近活动
 func exact(db *sql.DB, q string, limit int) ([]hit, error) {
 	var likes []any
-	for _, t := range strings.Fields(q) {
+	terms := strings.Fields(q)
+	slices.SortStableFunc(terms, func(a, b string) int { return len(b) - len(a) }) // 长词少见，先比它能最快排除不相干的会话
+	for _, t := range terms {
 		likes = append(likes, "%"+likeEscape.Replace(t)+"%")
 	}
 	// 每个词都要在其中一列出现
@@ -71,9 +79,26 @@ func exact(db *sql.DB, q string, limit int) ([]hit, error) {
 		}
 		return strings.Join(and, " AND ")
 	}
-	return hits(db, fmt.Sprintf(`SELECT rowid, CASE WHEN %s THEN 0 WHEN %s THEN 1 ELSE 2 END tier
-		FROM s WHERE hidden=0 AND %s ORDER BY tier, t DESC LIMIT %d`,
-		all("head"), all("head", "prompts"), all("head", "prompts", "replies"), limit), likes...)
+	// 要把所有正文扫一遍，是搜索里最慢的一步，所以分给几个连接同时扫
+	n := max(1, runtime.NumCPU()/2)
+	if likes == nil {
+		n = 1 // 没有关键词就不用看正文
+	}
+	parts, errs := make([][]hit, n), make([]error, n)
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Go(func() {
+			parts[i], errs[i] = hits(db, fmt.Sprintf(`SELECT rowid, CASE WHEN %s THEN 0 WHEN %s THEN 1 ELSE 2 END tier, t
+				FROM s WHERE hidden=0 AND rowid%%%d=%d AND %s ORDER BY tier, t DESC LIMIT %d`,
+				all("head"), all("head", "prompts"), n, i, all("head", "prompts", "replies"), limit), likes...)
+		})
+	}
+	wg.Wait()
+	merged := slices.Concat(parts...)
+	slices.SortFunc(merged, func(a, b hit) int {
+		return cmp.Or(cmp.Compare(a.tier, b.tier), cmp.Compare(b.t, a.t), cmp.Compare(a.row, b.row))
+	})
+	return merged[:min(len(merged), limit)], errors.Join(errs...)
 }
 
 var (
@@ -90,26 +115,42 @@ func fuzzy(db *sql.DB, q string, limit int) ([]hit, error) {
 	if len(ws) == 0 {
 		return nil, nil
 	}
-	last := len(ws) - 1
-	prefix := asciiEnd.MatchString(ws[last]) // 最后一个词可能还没打完
-	for i, w := range ws {
-		ws[i] = `"` + w + `"`
+	prefix := asciiEnd.MatchString(ws[len(ws)-1]) // 最后一个词可能还没打完
+	var total int
+	if err := db.QueryRow("SELECT count(*) FROM f").Scan(&total); err != nil {
+		return nil, err
 	}
-	if prefix {
-		ws[last] += "*"
+	var terms []string
+	for i, w := range ws {
+		if i == len(ws)-1 && prefix {
+			terms = append(terms, `"`+w+`"*`)
+			continue
+		}
+		// 一半以上的段落都有的词（a、the）在 BM25 里得分为 0，却最费时间
+		var in int
+		if err := db.QueryRow("SELECT doc FROM v WHERE term=?", w).Scan(&in); err != nil && err != sql.ErrNoRows {
+			return nil, err
+		}
+		if in*2 <= total {
+			terms = append(terms, `"`+w+`"`)
+		}
+	}
+	if terms == nil {
+		return nil, nil // 剩下的都交给字面匹配
 	}
 	return hits(db, fmt.Sprintf(`WITH h AS MATERIALIZED (SELECT rowid/10000 r, bm25(f, 2, 1.5, 1) score FROM f WHERE f MATCH ?)
-		SELECT r, 0 FROM h GROUP BY r ORDER BY min(score) LIMIT %d`, limit), strings.Join(ws, " OR "))
+		SELECT r, 0, 0 FROM h GROUP BY r ORDER BY min(score) LIMIT %d`, limit), strings.Join(terms, " OR "))
 }
 
 // 合并两路。多个词：标题路径全中的在前，其余按相关度；单个词没有相关度可比，按最近活动
 func rank(db *sql.DB, q string, limit int) ([]int64, error) {
-	a, err := exact(db, q, limit)
-	if err != nil {
-		return nil, err
-	}
-	b, err := fuzzy(db, q, limit)
-	if err != nil {
+	var a, b []hit
+	var errA, errB error
+	var wg sync.WaitGroup
+	wg.Go(func() { a, errA = exact(db, q, limit) })
+	wg.Go(func() { b, errB = fuzzy(db, q, limit) })
+	wg.Wait()
+	if err := errors.Join(errA, errB); err != nil {
 		return nil, err
 	}
 	merged := append(append([]hit{}, a...), b...)

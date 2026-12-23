@@ -44,8 +44,8 @@ func self(id string, live map[string]pane) bool {
 	return block != "" && live[id].Block == block
 }
 
-// 会话 id → 正在跑它的 pane
-func liveSessions(db *sql.DB) map[string]pane {
+// 会话 id → 正在跑它的 pane。可以和更新索引同时进行：只有认 codex 要查索引，那一步等 indexed 关闭
+func liveSessions(db *sql.DB, indexed <-chan struct{}) map[string]pane {
 	live := map[string]pane{}
 	var mu sync.Mutex
 	var wg sync.WaitGroup
@@ -66,7 +66,7 @@ func liveSessions(db *sql.DB) map[string]pane {
 			rexJSON(&list, "block", "ls", "-s", s.ID, "--json")
 			for _, b := range list.Blocks {
 				wg.Go(func() {
-					for _, id := range running(db, s.ID, b.ID) {
+					for _, id := range running(db, indexed, s.ID, b.ID) {
 						mu.Lock()
 						live[id] = pane{b.ID, s.Label}
 						mu.Unlock()
@@ -80,7 +80,7 @@ func liveSessions(db *sql.DB) map[string]pane {
 }
 
 // 不带 -s 时 rex 只在当前会话里找 pane
-func running(db *sql.DB, session, block string) (ids []string) {
+func running(db *sql.DB, indexed <-chan struct{}, session, block string) (ids []string) {
 	var resumes struct{ Records []struct{ Command []string } }
 	rexJSON(&resumes, "block", "call", "-s", session, "-b", block, "program_resume_records", "{}")
 	for _, r := range resumes.Records {
@@ -119,6 +119,7 @@ func running(db *sql.DB, session, block string) (ids []string) {
 	if err != nil {
 		return nil
 	}
+	<-indexed
 	return newestCodex(db, proc.Foreground.Cwd, started)
 }
 
