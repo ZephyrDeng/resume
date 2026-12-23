@@ -1,0 +1,464 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/klauspost/compress/zstd"
+)
+
+// 用临时 HOME 端到端跑 CLI：测试程序带着 RESUME_CLI=1 重新执行自己，就是 resume 本身
+func TestMain(m *testing.M) {
+	if os.Getenv("RESUME_CLI") != "" {
+		main()
+		return
+	}
+	os.Exit(m.Run())
+}
+
+type M = map[string]any
+
+func id(n int) string { return fmt.Sprintf("0000000%d-0000-4000-8000-000000000000", n) }
+
+type world struct {
+	*testing.T
+	home, repo, trees string
+	env               []string
+}
+
+func (w *world) write(file string, data string) {
+	w.Helper()
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+		w.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte(data), 0o755); err != nil {
+		w.Fatal(err)
+	}
+}
+
+func jsonl(rows ...M) string {
+	var b strings.Builder
+	for _, r := range rows {
+		json.NewEncoder(&b).Encode(r)
+	}
+	return b.String()
+}
+
+func (w *world) git(dir string, args ...string) string {
+	w.Helper()
+	out, err := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@t"}, args...)...).CombinedOutput()
+	if err != nil {
+		w.Fatalf("git %v: %s", args, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+type result struct {
+	stdout, stderr string
+	code           int
+}
+
+func (w *world) runIn(stdin string, args ...string) result {
+	w.Helper()
+	var out, errOut strings.Builder
+	c := exec.Command(os.Args[0], args...)
+	c.Env, c.Stdin, c.Stdout, c.Stderr = append(os.Environ(), w.env...), strings.NewReader(stdin), &out, &errOut
+	if err := c.Run(); c.ProcessState == nil {
+		w.Fatal(err)
+	}
+	return result{out.String(), errOut.String(), c.ProcessState.ExitCode()}
+}
+
+func (w *world) run(args ...string) result { w.Helper(); return w.runIn("", args...) }
+
+func (w *world) match(text, pattern string) {
+	w.Helper()
+	if !regexp.MustCompile(pattern).MatchString(text) {
+		w.Errorf("应匹配 %q，实际：\n%s", pattern, text)
+	}
+}
+
+func (w *world) equal(got, want any) {
+	w.Helper()
+	if got != want {
+		w.Errorf("应为 %v，实际 %v", want, got)
+	}
+}
+
+func (w *world) rexLog() string {
+	b, _ := os.ReadFile(w.home + "/rex.log")
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	return lines[len(lines)-1]
+}
+
+func (w *world) claude(n int, cwd, text, branch, mode, entry string) {
+	msg := func(content any) M { return M{"content": content} }
+	w.write(fmt.Sprintf("%s/.claude/projects/p%d/%s.jsonl", w.home, n, id(n)), jsonl(
+		M{"type": "permission-mode", "permissionMode": mode},
+		M{"type": "user", "isMeta": true, "sessionId": id(n), "cwd": cwd, "message": msg("技能清单 注入噪声词")},
+		M{"type": "user", "sessionId": id(n), "cwd": cwd, "gitBranch": branch, "entrypoint": entry, "timestamp": "2026-12-01T00:00:00Z",
+			"message": msg("<system-reminder>注入噪声词</system-reminder>" + text)},
+		M{"type": "user", "sessionId": id(n), "cwd": cwd, "message": msg([]M{{"type": "tool_result", "content": "工具输出词"}})},
+		M{"type": "assistant", "sessionId": id(n), "cwd": cwd, "timestamp": "2026-12-01T00:01:00Z", "message": msg([]M{{"type": "text", "text": "回复里提到结账页"}})},
+	))
+}
+
+func piMessage(at, text string) M {
+	return M{"type": "message", "timestamp": at, "message": M{"role": "user", "content": []M{{"type": "text", "text": text}}}}
+}
+
+func newWorld(t *testing.T) *world {
+	t.Helper()
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := &world{T: t, home: home, repo: home + "/code/app", trees: home + "/code/.rex-worktrees/app/proj"}
+	archive := home + "/archive"
+	w.env = []string{"RESUME_CLI=1", "HOME=" + home, "RESUME_ARCHIVE=" + archive, "REX_BLOCK=block:me", "PATH=" + home + "/bin:" + os.Getenv("PATH"),
+		"RESUME_JEV_URL=", "RESUME_JEV_KEY=", "RESUME_JEV_MODEL="} // 测试不得用到开发者自己的配置
+	os.MkdirAll(w.repo, 0o755)
+	w.git(w.repo, "init", "-q", "-b", "main")
+	w.git(w.repo, "commit", "-q", "--allow-empty", "-m", "x")
+	w.git(w.repo, "branch", "feat/login-fix")
+	w.git(w.repo, "branch", "feat/recorded")
+	w.git(w.repo, "worktree", "add", "-q", "-b", "feat/lonely", w.trees+"/T9-lonely")
+
+	w.claude(1, w.repo, "排查 100%_失败 的订单", "main", "bypassPermissions", "cli")
+	w.claude(2, w.repo, "无头任务", "main", "default", "sdk-cli")
+	w.claude(3, w.trees+"/T1-recorded", "记了分支的树", "feat/recorded", "default", "cli")
+	w.write(home+"/.pi/agent/sessions/x/a.jsonl", jsonl(M{"type": "session", "id": id(4), "cwd": w.trees + "/T2-login-fix"}, piMessage("2026-12-02T00:00:00Z", "修登录")))
+	w.write(archive+"/MANIFEST.tsv", "agent\n")
+	z, _ := zstd.NewWriter(nil)
+	w.write(archive+"/codex/2026/01/r.jsonl.zst", string(z.EncodeAll([]byte(jsonl(
+		M{"type": "session_meta", "payload": M{"id": id(5), "cwd": home + "/gone", "source": "cli"}},
+		M{"type": "response_item", "timestamp": "2026-01-01T00:00:00Z", "payload": M{"type": "message", "role": "user", "content": []M{{"type": "input_text", "text": "归档里的老会话"}}}},
+	)), nil)))
+	w.write(archive+"/codex/2026/01/._r.jsonl.zst", "exFAT 垃圾")
+	agy := home + "/.gemini/antigravity-cli"
+	w.write(agy+"/history.jsonl", jsonl(M{"conversationId": id(6), "workspace": w.repo, "display": "x"}))
+	w.write(agy+"/brain/"+id(6)+"/.system_generated/logs/transcript.jsonl",
+		jsonl(M{"type": "USER_INPUT", "created_at": "2026-12-03T00:00:00Z", "content": "<USER_REQUEST>\n画架构图\n</USER_REQUEST>"}))
+
+	// 假 rex 只记录参数；会话 1 当作正在 pane 里跑
+	w.write(home+"/bin/rex", `#!/bin/sh
+case "$1 $2" in
+  "session ls") echo '{"sessions":[{"session_id":"session:s","label":"工作"}]}';;
+  "block ls") echo '{"blocks":[{"block_id":"block:b"}]}';;
+  "block call") [ "$3 $4" = "-s session:s" ] && echo '{"records":[{"command":["claude","--resume","`+id(1)+`"]}]}';;
+  *) echo "$@" >> "`+home+`/rex.log";;
+esac
+`)
+	for _, a := range []string{"claude", "codex", "pi", "agy"} { // 免得测试真的打开 agent
+		w.write(home+"/bin/"+a, "#!/bin/sh\necho 假的 "+a+" \"$@\"\n")
+	}
+	return w
+}
+
+func Test只命中真实对话_注入内容工具输出无头会话都不算(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	for _, q := range []string{"注入噪声词", "工具输出词", "无头任务"} {
+		w.match(w.run(q).stdout, "没有匹配")
+	}
+	w.match(w.run("结账页").stdout, id(1))
+	w.match(w.run("结账页").stdout, "claude：…回复里提到结账页…")
+	w.match(w.run("画架构图").stdout, id(6)+"  "+w.repo)
+}
+
+func Test标题路径全中的排第一_部分命中也能找到_通配符按字面匹配(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.match(w.run("订单", "100%_失败").stdout, id(1))
+	w.match(strings.Split(w.run("修登录", "login-fix").stdout, "\n")[1], id(4))
+	w.match(w.run("结账", "不存在的词").stdout, id(1))
+	w.match(w.run("失_").stdout, "没有匹配")
+}
+
+func Test标注状态_没有会话的工作树也能找到(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.match(w.run("订单").stdout, "在跑")
+	w.match(w.run("修登录").stdout, "目录已删")
+	w.match(w.run("老会话").stdout, "归档")
+	w.match(w.run("shell", "lonely").stdout, "shell .*feat/lonely")
+	w.equal(strings.Count(w.run("--rows", "没有这种内容").stdout, "\n"), 1) // 只剩说明行，没有可选的空行
+	w.match(w.run("--preview", id(4), "登录").stdout, `重建工作树[\s\S]*命中[\s\S]*修登录`)
+}
+
+func Test在跑的会话聚焦原pane(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.equal(w.run("-o", id(1)).code, 0)
+	w.equal(w.rexLog(), "focus -s block:b block:b")
+}
+
+func Test目录已删时用记录的分支或目录名里的分支重建工作树(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	for _, c := range []struct {
+		n           int
+		dir, branch string
+	}{{3, "T1-recorded", "feat/recorded"}, {4, "T2-login-fix", "feat/login-fix"}} {
+		r := w.run("-o", id(c.n))
+		if r.code != 0 {
+			t.Fatal(r.stderr)
+		}
+		w.equal(w.git(w.trees+"/"+c.dir, "branch", "--show-current"), c.branch)
+		w.match(w.rexLog(), "-c "+w.trees+"/"+c.dir+" ")
+	}
+	// 目录被直接删掉、git 登记还在，也要能重建
+	os.RemoveAll(w.trees + "/T1-recorded")
+	if r := w.run("-o", id(3)); r.code != 0 {
+		t.Fatal(r.stderr)
+	}
+	w.equal(w.git(w.trees+"/T1-recorded", "branch", "--show-current"), "feat/recorded")
+}
+
+func TestHook记下的提交能重建目录名和分支都对不上的工作树(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	tree := w.trees + "/T8-unrelated"
+	w.git(w.repo, "worktree", "add", "-q", "--detach", tree)
+	w.git(tree, "commit", "-q", "--allow-empty", "-m", "only here")
+	sha := w.git(tree, "rev-parse", "HEAD")
+	in, _ := json.Marshal(M{"conversationId": id(8), "workspacePaths": []string{tree}})
+	w.equal(w.runIn(string(in), "--hook").stdout, "{}\n")
+	w.write(w.home+"/.pi/agent/sessions/x/h.jsonl", jsonl(M{"type": "session", "id": id(8), "cwd": tree},
+		piMessage("2026-12-04T00:00:00Z", "[Orca: 自动说明噪声]\n<<<\n数据块噪声\n>>>\n\n真人的话")))
+	w.git(w.repo, "worktree", "remove", tree)
+	w.match(w.run("自动说明噪声").stdout, "没有匹配")
+	w.match(w.run("数据块噪声").stdout, "没有匹配")
+	w.match(w.run("真人的话").stdout, id(8))
+	if r := w.run("-o", id(8)); r.code != 0 {
+		t.Fatal(r.stderr)
+	}
+	w.equal(w.git(tree, "rev-parse", "HEAD"), sha)
+}
+
+func TestHook收到坏输入也不报错(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.equal(w.runIn("不是 JSON", "--hook"), result{"{}\n", "", 0})
+}
+
+func Test归档会话拷回本机_目录无从重建时退到家目录(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	r := w.run("-o", id(5))
+	if r.code != 0 {
+		t.Fatal(r.stderr)
+	}
+	copied, _ := os.Stat(w.home + "/.codex/sessions/2026/01/r.jsonl.zst")
+	source, _ := os.Stat(w.home + "/archive/codex/2026/01/r.jsonl.zst")
+	if copied == nil || !copied.ModTime().Equal(source.ModTime()) || copied.Size() != source.Size() {
+		t.Error("没有原样拷回")
+	}
+	w.match(r.stderr, "改在")
+	w.match(w.rexLog(), "-c "+w.home+" .*codex resume "+id(5))
+	w.equal(strings.Count(w.run("老会话").stdout, id(5)), 1)
+}
+
+func Test新增内容能找到_删掉的会话随之消失(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	f := w.home + "/.pi/agent/sessions/x/a.jsonl"
+	w.run("修登录")
+	old, _ := os.ReadFile(f)
+	w.write(f, string(old)+jsonl(piMessage("2026-12-05T00:00:00Z", "追加的话题")))
+	w.match(w.run("追加的话题").stdout, id(4))
+	os.Remove(f)
+	w.match(w.run("追加的话题").stdout, "没有匹配")
+}
+
+func TestID不存在时报错退出(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	r := w.run("-o", "ffff")
+	w.equal(r.code, 1)
+	w.match(r.stderr, "没有这个会话")
+}
+
+func TestJev重排_失败时沿用本地排序(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.write(w.home+"/.pi/agent/sessions/x/b.jsonl", jsonl(M{"type": "session", "id": id(7), "cwd": w.repo},
+		piMessage("2026-12-06T00:00:00Z", "登录 页面 改版，token=abcdef123456 别外传")))
+	w.write(w.home+"/.pi/agent/sessions/x/c.jsonl", jsonl(M{"type": "session", "id": id(9), "cwd": w.repo},
+		piMessage("2026-12-05T00:00:00Z", "登录 页面 报错")))
+	var body string
+	calls, status := 0, 200
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		body, calls = r.URL.Path+" "+r.Header.Get("Authorization")+" "+string(b), calls+1
+		rw.WriteHeader(status)
+		// 把本地第二名判为最像
+		io.WriteString(rw, `{"answers":{"pick":{"probabilities":{"s0":0.1,"s1":0.8}}}}`)
+	}))
+	defer srv.Close()
+	first := w.run("登录", "页面")
+	local := first.stdout
+	w.equal(first.stderr, "") // 没配置就不联网，也不提它
+	w.match(w.run("--rows", "登录 页面").stdout, `^\t回车 恢复 · Tab 多选 · Ctrl-O 新窗口\n`)
+	w.env = append(w.env, "RESUME_JEV_URL="+srv.URL+"/", "RESUME_JEV_KEY=k1", "RESUME_JEV_MODEL=m1")
+
+	w.match(strings.Split(local, "\n")[1], id(7))
+	r := w.run("登录", "页面")
+	w.match(strings.Split(r.stdout, "\n")[1], id(9))
+	w.equal(r.stderr, "")
+	w.match(body, `^/v1/systemone Bearer k1 .*"model":"m1"`)
+	w.match(body, "token=<redacted>|token=\\\\u003credacted")
+	if strings.Contains(body, "abcdef123456") {
+		t.Error("密钥发出去了")
+	}
+
+	w.match(w.run("--jev-rows", "登录 页面").stdout, `^\t已由 Jev 重排.*\n`+id(9))
+	w.equal(calls, 2)
+	w.run("登录")
+	w.run("--rows", "登录 页面")
+	w.equal(calls, 2) // 单个词、打字过程中都不调用
+
+	status = 429
+	r = w.run("登录", "页面")
+	w.equal(r.stdout, local)
+	w.match(r.stderr, "Jev 不可用.*429")
+	w.match(w.run("--jev-rows", "登录 页面").stdout, `^\tJev 不可用.*429.*\n`+id(7))
+}
+
+func Test脱敏(t *testing.T) {
+	long := strings.Repeat("a1B2", 12)
+	for in, want := range map[string]string{
+		"用 sk-abcdefgh12345678 调":           "用 <redacted> 调",
+		"密码是 hunter2x，记住":                   "密码是 <redacted>，记住",
+		"密码：hunter2x":                       "密码：<redacted>",
+		`"api_key": "abc123def"`:            `"api_key": "<redacted>`,
+		"Authorization: Bearer abc.def.ghi": "Authorization: Bearer <redacted>",
+		"postgres://u:pw@h/db":              "postgres<redacted>h/db",
+		"串 " + long:                         "串 <redacted>",
+		"token 用量统计 和 secret 管理":            "token 用量统计 和 secret 管理",
+	} {
+		if got := redact(in, 0, len(in)); got != want {
+			t.Errorf("%s → %s，应为 %s", in, got, want)
+		}
+	}
+	// 截取窗口落在密钥中间，也要认出来
+	if got := redact("x "+long+" 完", 20, len("x "+long+" 完")); got != "<redacted> 完" {
+		t.Errorf("窗口切开的密钥没抹掉：%s", got)
+	}
+}
+
+func Test选择器打开就有列表_选中即恢复(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.env = append(w.env, "TERM=xterm-256color", "SHELL=/bin/sh", "FZF_DEFAULT_OPTS=--bind=load:accept") // 列表加载完就回车
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	inTerminal := `stty rows 40 cols 120; exec "$0" 画架构图`
+	args := []string{"-q", "/dev/null", "/bin/sh", "-c", inTerminal, os.Args[0]}
+	if runtime.GOOS == "linux" {
+		args = []string{"-q", "-c", strings.ReplaceAll(inTerminal, "$0", os.Args[0]), "/dev/null"}
+	}
+	c := exec.CommandContext(ctx, "script", args...)
+	c.Env, c.WaitDelay = append(os.Environ(), w.env...), time.Second
+	out, _ := c.CombinedOutput()
+	if want := "假的 agy --conversation " + id(6); !strings.Contains(string(out), want) {
+		t.Errorf("没有恢复选中的会话：\n%q", out)
+	}
+}
+
+func (w *world) json(args ...string) (out []item) {
+	w.Helper()
+	r := w.run(append([]string{"--json"}, args...)...)
+	if err := json.Unmarshal([]byte(r.stdout), &out); err != nil || r.code != 0 {
+		w.Fatalf("%v %+v", err, r)
+	}
+	return out
+}
+
+func TestJSON输出给agent用(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	got := w.json("订单")[0]
+	w.equal(got.Excerpts[0], "你：…排查 100%_失败 的订单…")
+	got.Excerpts, got.Time = nil, ""
+	w.equal(fmt.Sprint(got), fmt.Sprint(item{ID: id(1), Agent: "claude", State: "running", Title: "排查 100%_失败 的订单", Cwd: w.repo, Branch: "main",
+		File: w.home + "/.claude/projects/p1/" + id(1) + ".jsonl"}))
+	w.equal(w.json("修登录")[0].State, "dir_deleted")
+	w.equal(w.json("老会话")[0].State, "archived")
+	w.equal(w.json("画架构图")[0].State, "ready")
+	w.equal(w.json("lonely")[0].File, "")
+	w.equal(w.run("没有这种内容", "--json").stdout, "[]\n") // 选项放在后面也认
+}
+
+func Test列表不含正在调用它的会话(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.env = append(w.env, "PI_SESSION_ID="+id(4), "REX_BLOCK=block:b") // 会话 1 在这个 pane 里
+	w.equal(len(w.json("修登录")), 0)
+	w.equal(len(w.json("订单")), 0)
+	w.match(w.run("订单").stdout, "没有匹配")
+	w.equal(len(w.json("画架构图")), 1)
+}
+
+func TestShow和内置skill(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.match(w.run("--show", id(4)[:9], "登录").stdout, `重建工作树[\s\S]*命中[\s\S]*修登录`)
+	w.equal(w.run("--show").code, 1)
+	w.match(w.run("--skill").stdout, `^---\nname: resume-session\n`)
+}
+
+func Test写错的选项报错_不当成关键词(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	r := w.run("--limit", "订单")
+	w.equal(r.code, 1)
+	w.match(r.stderr, "不认识的选项 --limit")
+	w.match(w.run("--json", "-o", id(1)).stderr, "不能一起用")
+	w.match(w.run("--", "--limit").stdout, "没有匹配")
+}
+
+func Test没装Rex时不动工作树_并说明怎么恢复(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	git, _ := exec.LookPath("git")
+	os.Mkdir(w.home+"/norex", 0o755)
+	os.Symlink(git, w.home+"/norex/git")
+	w.env = append(w.env, "PATH="+w.home+"/norex:/usr/bin:/bin")
+	r := w.run("-o", id(3))
+	w.equal(r.code, 1)
+	w.match(r.stderr, "需要 Rex.*resume "+id(3))
+	w.equal(exists(w.trees+"/T1-recorded"), false)
+	w.match(w.run("--rows", "").stdout, `^\t回车 恢复\n`)
+}
+
+func Test没配归档目录时_删掉的会话照样消失(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.env = append(w.env, "RESUME_ARCHIVE=")
+	w.match(w.run("老会话").stdout, "没有匹配")
+	w.equal(w.json("修登录")[0].State, "dir_deleted")
+	os.Remove(w.home + "/.pi/agent/sessions/x/a.jsonl")
+	w.equal(len(w.json("修登录")), 0)
+}
+
+func Test索引写不了时说明要放行哪些目录(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.write(w.home+"/.cache/resume/index.db/x", "") // 同名目录，数据库打不开
+	r := w.run("--json", "订单")
+	w.equal(r.code, 1)
+	w.match(r.stderr, "打不开索引.*~/.local/share/resume")
+}

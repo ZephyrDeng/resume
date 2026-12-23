@@ -1,0 +1,115 @@
+# resume
+
+[中文](README.zh-CN.md)
+
+Find any past Claude Code, Codex, pi or Antigravity (agy) session on your machine by keyword, and continue it in its original git worktree, even if that worktree has been deleted.
+
+```bash
+resume                      # recent sessions
+resume checkout flaky test  # matches titles, paths, branches and the conversation itself
+```
+
+In a terminal this opens a picker: Enter resumes the session right there. Agents and scripts use `--json` and never see the picker.
+
+- One binary with SQLite and fzf built in. macOS and Linux.
+- Everything is local. Nothing leaves your machine unless you turn on [Jev reranking](#optional-jev-reranking).
+- Partial matches work: get one word wrong and the session still shows up. Chinese is supported.
+- CLI messages are currently in Chinese.
+
+## Install
+
+```bash
+go install github.com/ZephyrDeng/resume@latest
+```
+
+The first run builds an index, which takes about 20 seconds for 7,000 sessions. Later searches take about 0.2 seconds.
+
+## For agents
+
+```bash
+resume --json <words…>        # top 20 as a JSON array, [] when nothing matches
+resume --show <id> [words…]   # branch, how it would be restored, matching text, latest messages
+resume -o <id>…               # reopen in a new Rex window
+```
+
+Each result has `id`, `agent`, `state` (`ready`, `running`, `dir_deleted`, `archived`), `time`, `title`, `cwd`, `branch`, `file` and `excerpts`. The session that runs the command is left out, since it always contains the words it just searched for.
+
+The bundled skill, [`resume-session`](skills/resume-session/SKILL.md), teaches an agent this flow:
+
+```bash
+npx skills add ZephyrDeng/resume             # Claude Code, Codex and others
+pi install git:github.com/ZephyrDeng/resume  # pi: the skill plus the branch hook below
+resume --skill                               # or print it and put it wherever you like
+```
+
+It is not called `resume` because a skill with that name would replace Claude Code's own `/resume`.
+
+## What happens on resume
+
+1. Directory still there: the agent's own resume command runs in it.
+2. Worktree deleted: it is recreated at the same path from its branch, or from the last recorded commit. If neither is known, the session opens in the main repository, then in your home directory.
+3. Already running in [Rex](https://www.superlogical.com/rex/docs): that pane gets focus.
+
+Rex is optional. Without it you lose `-o`, multi-select and the "running" state. Worktrees under `.claude/worktrees`, `.worktrees`, `.rex-worktrees` and `orca/workspaces` are recognised.
+
+If a Claude session was last in bypass-permissions mode, it is resumed with `--dangerously-skip-permissions`.
+
+### Branch hooks for pi and agy
+
+Claude Code and Codex store the branch in their session files. pi and agy do not, so a small hook records it. For pi, the `pi install` line above includes it. For agy, add this to `~/.gemini/config/hooks.json`:
+
+```json
+"resume": {
+  "SessionStart": [{ "type": "command", "command": "resume --hook", "timeout": 5 }],
+  "Stop": [{ "type": "command", "command": "resume --hook", "timeout": 5 }]
+}
+```
+
+## Ranking
+
+1. Sessions whose title, path or branch contains every word come first, newest first.
+2. The rest are ordered by BM25 over passages of about 600 characters.
+3. A single word gives nothing to compare, so literal matches are ordered by recency.
+
+### Optional: Jev reranking
+
+[Jev](https://docs.typesafe.ai) can pick the best match among the top 40 local results:
+
+```bash
+export RESUME_JEV_URL=https://api.typesafe.ai   # or a compatible gateway
+export RESUME_JEV_KEY=…
+export RESUME_JEV_MODEL=jev-latest              # default
+```
+
+It is called for searches with two or more words and on Ctrl-R, never while you type. If it fails or takes over 3 seconds, you get the local order and the reason.
+
+**This sends conversation text to that service**: title, project folder, date, the first 140 characters and the best matching passage (about 200) of 40 sessions, around 9,000 tokens per search. Common key and password formats are masked first, but that cannot catch everything.
+
+Measured with Jev 1.16 on 161 queries against the author's own history, with titles removed from the index:
+
+| Query | Ranked 1st | In top 5 |
+|---|---|---|
+| First three words of the title | 39% → 51% | 57% → 68% |
+| Project name + two words | 43% → 60% | 70% → 83% |
+
+## Files
+
+| Path | Contents |
+|---|---|
+| `~/.cache/resume/index.db` | Index, including conversation text; readable only by you. Safe to delete, it is rebuilt. |
+| `~/.local/share/resume/notes.db` | Recorded branches and commits. Cannot be rebuilt. |
+
+If you move old sessions elsewhere, set `RESUME_ARCHIVE` to a directory with `codex/` and `pi/` subfolders laid out like the originals (`.jsonl` or `.jsonl.zst`) and a `MANIFEST.tsv`. The folder is rescanned whenever that file changes, and an archived session is copied back when you resume it.
+
+## Limits
+
+- Only what you typed and what the agent answered is searchable. Tool output, injected context, subagents and headless runs (`claude -p`, `codex exec`) are skipped.
+- Session formats are undocumented and can change with any agent release.
+
+## Development
+
+```bash
+go test .   # uses a temporary HOME and fake agents
+```
+
+MIT. Built on [fzf](https://github.com/junegunn/fzf) and [modernc.org/sqlite](https://gitlab.com/cznic/sqlite). Independent project, not affiliated with the agents or services named here.
