@@ -32,12 +32,16 @@ func step(s string, i, n int) int {
 // 只转 ASCII，保证字节位置和原文对得上
 func lower(s string) string {
 	b := []byte(s)
+	lowerBytes(b)
+	return string(b)
+}
+
+func lowerBytes(b []byte) {
 	for i, c := range b {
 		if 'A' <= c && c <= 'Z' {
 			b[i] = c + 32
 		}
 	}
-	return string(b)
 }
 
 func charWidth(c rune) int {

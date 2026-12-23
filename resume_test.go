@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -26,8 +28,33 @@ func TestMain(m *testing.M) {
 		main()
 		return
 	}
-	os.Exit(m.Run())
+	os.Exit(func() int {
+		var err error
+		if fakes, err = os.MkdirTemp("", "fakes"); err != nil {
+			panic(err)
+		}
+		defer os.RemoveAll(fakes)
+		// 假 rex 只记录参数；会话 1 当作正在 pane 里跑
+		scripts := map[string]string{"rex": `case "$1 $2" in
+  "session ls") echo '{"sessions":[{"session_id":"session:s","label":"工作"}]}';;
+  "block ls") echo '{"blocks":[{"block_id":"block:b"}]}';;
+  "block call") [ "$3 $4" = "-s session:s" ] && echo '{"records":[{"command":["claude","--resume","` + id(1) + `"]}]}';;
+  *) echo "$@" >> "$HOME/rex.log";;
+esac`}
+		for _, a := range []string{"claude", "codex", "pi", "agy"} { // 免得测试真的打开 agent
+			scripts[a] = "echo 假的 " + a + ` "$@"`
+		}
+		for name, script := range scripts {
+			if err := os.WriteFile(fakes+"/"+name, []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
+				panic(err)
+			}
+			exec.Command(fakes+"/"+name, "session", "ls").Run() // macOS 首次运行新脚本要做安全检查，一忙就超过问 rex 的 5 秒上限
+		}
+		return m.Run()
+	}())
 }
+
+var fakes string // 放假命令的目录，所有测试共用
 
 type M = map[string]any
 
@@ -128,7 +155,7 @@ func newWorld(t *testing.T) *world {
 	}
 	w := &world{T: t, home: home, repo: home + "/code/app", trees: home + "/code/.rex-worktrees/app/proj"}
 	archive := home + "/archive"
-	w.env = []string{"RESUME_CLI=1", "HOME=" + home, "RESUME_ARCHIVE=" + archive, "REX_BLOCK=block:me", "PATH=" + home + "/bin:" + os.Getenv("PATH"),
+	w.env = []string{"RESUME_CLI=1", "HOME=" + home, "RESUME_ARCHIVE=" + archive, "REX_BLOCK=block:me", "PATH=" + fakes + ":" + os.Getenv("PATH"),
 		"RESUME_JEV_URL=", "RESUME_JEV_KEY=", "RESUME_JEV_MODEL=", "RESUME_JEV_DELAY="} // 测试不得用到开发者自己的配置
 	os.MkdirAll(w.repo, 0o755)
 	w.git(w.repo, "init", "-q", "-b", "main")
@@ -152,19 +179,6 @@ func newWorld(t *testing.T) *world {
 	w.write(agy+"/history.jsonl", jsonl(M{"conversationId": id(6), "workspace": w.repo, "display": "x"}))
 	w.write(agy+"/brain/"+id(6)+"/.system_generated/logs/transcript.jsonl",
 		jsonl(M{"type": "USER_INPUT", "created_at": "2026-12-03T00:00:00Z", "content": "<USER_REQUEST>\n画架构图\n</USER_REQUEST>"}))
-
-	// 假 rex 只记录参数；会话 1 当作正在 pane 里跑
-	w.write(home+"/bin/rex", `#!/bin/sh
-case "$1 $2" in
-  "session ls") echo '{"sessions":[{"session_id":"session:s","label":"工作"}]}';;
-  "block ls") echo '{"blocks":[{"block_id":"block:b"}]}';;
-  "block call") [ "$3 $4" = "-s session:s" ] && echo '{"records":[{"command":["claude","--resume","`+id(1)+`"]}]}';;
-  *) echo "$@" >> "`+home+`/rex.log";;
-esac
-`)
-	for _, a := range []string{"claude", "codex", "pi", "agy"} { // 免得测试真的打开 agent
-		w.write(home+"/bin/"+a, "#!/bin/sh\necho 假的 "+a+" \"$@\"\n")
-	}
 	return w
 }
 
@@ -360,10 +374,30 @@ func Test脱敏(t *testing.T) {
 	}
 }
 
-// 在伪终端里打开选择器，typed 按给定间隔逐个输入；返回屏幕上出现过的全部内容
-func (w *world) pick(query string, gap time.Duration, typed ...string) string {
+// 屏幕上出现过的全部内容
+type screen struct {
+	sync.Mutex
+	bytes.Buffer
+}
+
+func (s *screen) Write(b []byte) (int, error) {
+	s.Lock()
+	defer s.Unlock()
+	return s.Buffer.Write(b)
+}
+
+func (s *screen) shows(text string) bool {
+	s.Lock()
+	defer s.Unlock()
+	return bytes.Contains(s.Bytes(), []byte(text))
+}
+
+const until = "等到屏幕上有："
+
+// 在伪终端里打开选择器，依次执行每一步：until 开头的是等屏幕上出现后面的文字，200ms 这样的是等一会儿，其余是按键
+func (w *world) pick(query string, steps ...string) string {
 	w.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	inTerminal := `stty rows 40 cols 120; exec "$0" ` + query
 	args := []string{"-q", "/dev/null", "/bin/sh", "-c", inTerminal, os.Args[0]}
@@ -371,33 +405,52 @@ func (w *world) pick(query string, gap time.Duration, typed ...string) string {
 		args = []string{"-q", "-c", strings.ReplaceAll(inTerminal, "$0", os.Args[0]), "/dev/null"}
 	}
 	c := exec.CommandContext(ctx, "script", args...)
+	var out screen
+	c.Stdout, c.Stderr = &out, &out
 	c.Env, c.WaitDelay = append(append(os.Environ(), w.env...), "TERM=xterm-256color", "SHELL=/bin/sh"), time.Second
 	keys, err := c.StdinPipe()
 	if err != nil {
 		w.Fatal(err)
 	}
+	done, missed := make(chan struct{}), ""
 	go func() {
-		for _, k := range typed {
-			time.Sleep(gap)
-			io.WriteString(keys, k)
+		defer close(done)
+		for _, step := range steps {
+			if text, wait := strings.CutPrefix(step, until); wait {
+				for !out.shows(text) {
+					if ctx.Err() != nil {
+						missed = text
+						return
+					}
+					time.Sleep(20 * time.Millisecond)
+				}
+			} else if d, err := time.ParseDuration(step); err == nil {
+				time.Sleep(d)
+			} else {
+				io.WriteString(keys, step)
+			}
 		}
 	}()
-	out, _ := c.CombinedOutput()
-	return string(out)
+	c.Run()
+	cancel()
+	if <-done; missed != "" {
+		w.Errorf("屏幕上一直没有出现「%s」", missed)
+	}
+	return out.String()
 }
 
 func Test选择器打开就有列表_选中即恢复(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
 	w.env = append(w.env, "FZF_DEFAULT_OPTS=--bind=load:accept") // 列表加载完就回车
-	w.match(w.pick("画架构图", 0), "假的 agy --conversation "+id(6))
+	w.match(w.pick("画架构图"), "假的 agy --conversation "+id(6))
 }
 
 func Test选择器停顿后自动重排(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
 	for n, at := range map[int]string{7: "2026-12-06T00:00:00Z", 9: "2026-12-05T00:00:00Z"} {
-		w.write(fmt.Sprintf("%s/.pi/agent/sessions/x/%d.jsonl", w.home, n), jsonl(M{"type": "session", "id": id(n), "cwd": w.repo}, piMessage(at, "登录 页面 报错")))
+		w.write(fmt.Sprintf("%s/.pi/agent/sessions/x/%d.jsonl", w.home, n), jsonl(M{"type": "session", "id": id(n), "cwd": w.repo}, piMessage(at, "登录 页面 报错"), piMessage(at, fmt.Sprintf("只在预览里看得到的%d号", n))))
 	}
 	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
@@ -406,33 +459,32 @@ func Test选择器停顿后自动重排(t *testing.T) {
 	}))
 	defer srv.Close()
 	base := append(w.env, "RESUME_JEV_URL="+srv.URL)
-	const enter, down = "\r", "\x1b[B"
+	const enter, down, ranked, on7, on9 = "\r", "\x1b[B", until + "已由 Jev 重排", until + "只在预览里看得到的7号", until + "只在预览里看得到的9号"
 	for _, c := range []struct {
 		name, delay, query string
-		gap                time.Duration
-		typed              []string
+		steps              []string
 		calls              int32
 		opened             int
 	}{
-		{"打开时带多个词，停顿后重排一次", "", "登录 页面", 2 * time.Second, []string{enter}, 1, 9},
-		{"连续打字只在停下后问一次", "700ms", "登录", 200 * time.Millisecond, []string{"", "", "", " ", "页", "面", "", "", "", "", "", "", "", "", "", "", enter}, 1, 9},
-		{"移动光标就取消重排", "1500ms", "登录 页面", time.Second, []string{down, "", enter}, 0, 9},
-		{"manual 不自动重排", "manual", "登录 页面", 2 * time.Second, []string{enter}, 0, 7},
-		{"manual 下 Ctrl-R 仍可重排", "manual", "登录 页面", time.Second, []string{"\x12", "", enter}, 1, 9},
+		{"打开时带多个词，停顿后重排一次", "", "登录 页面", []string{ranked, on9, enter}, 1, 9},
+		{"连续打字只在停下后问一次", "1s", "登录", []string{on7, " ", "200ms", "页", "200ms", "面", ranked, on9, enter}, 1, 9},
+		{"移动光标就取消重排", "2s", "登录 页面", []string{on7, down, on9, "2500ms", enter}, 0, 9},
+		{"manual 不自动重排", "manual", "登录 页面", []string{on7, "1s", enter}, 0, 7},
+		{"manual 下 Ctrl-R 仍可重排", "manual", "登录 页面", []string{on7, "\x12", ranked, on9, enter}, 1, 9},
 	} {
 		w.env = append(base, "RESUME_JEV_DELAY="+c.delay)
 		calls.Store(0)
-		out := w.pick(c.query, c.gap, c.typed...)
+		out := w.pick(c.query, c.steps...)
 		if want := "假的 pi --session " + w.home + fmt.Sprintf("/.pi/agent/sessions/x/%d.jsonl", c.opened); !strings.Contains(out, want) || calls.Load() != c.calls {
 			t.Errorf("%s：调用 %d 次，应为 %d；应打开会话 %d\n%q", c.name, calls.Load(), c.calls, c.opened, out[max(0, len(out)-600):])
 		}
 	}
 	w.env = append(base, "RESUME_JEV_DELAY=快一点")
-	w.match(w.pick("登录", 0), "RESUME_JEV_DELAY=快一点 不对")
+	w.match(w.pick("登录"), "RESUME_JEV_DELAY=快一点 不对")
 
 	w.env = base
 	srv.Close()
-	w.match(w.pick("登录 页面", 2*time.Second, enter), "Jev 不可用，按本地排序")
+	w.match(w.pick("登录 页面", until+"Jev 不可用", enter), "Jev 不可用，按本地排序")
 }
 
 func (w *world) json(args ...string) (out []item) {
@@ -517,5 +569,93 @@ func Test索引写不了时说明要放行哪些目录(t *testing.T) {
 	w.write(w.home+"/.cache/resume/index.db/x", "") // 同名目录，数据库打不开
 	r := w.run("--json", "订单")
 	w.equal(r.code, 1)
-	w.match(r.stderr, "打不开索引.*~/.local/share/resume")
+	w.match(r.stderr, "打不开 .*~/.local/share/resume")
+}
+
+func (w *world) pi(n int, text string) string {
+	w.Helper()
+	f := fmt.Sprintf("%s/.pi/agent/sessions/many/%d.jsonl", w.home, n)
+	w.write(f, jsonl(M{"type": "session", "id": fmt.Sprintf("%08d-0000-4000-8000-00000000abcd", n), "cwd": w.repo}, piMessage("2026-12-06T00:00:00Z", text)))
+	return f
+}
+
+func Test会话多到合并成整块后_增删改照样生效(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	var last string
+	for n := range maxPending + 20 {
+		last = w.pi(n, fmt.Sprintf("批量会话 第%d号 共同话题", n))
+	}
+	wholes := func() int { l, _ := filepath.Glob(w.home + "/.cache/resume/posts-*"); return len(l) }
+	w.equal(w.json("第7号")[0].Title, "批量会话 第7号 共同话题")
+	w.equal(wholes(), 1)
+
+	w.pi(7, "改过的内容 紫色大象")
+	os.Remove(last)
+	w.equal(len(w.json("紫色大象")), 1)
+	w.equal(w.json("紫色大象")[0].Title, "改过的内容 紫色大象")
+	for _, s := range w.json("第7号") {
+		w.equal(strings.Contains(s.Title, "第7号"), false)
+	}
+	w.equal(strings.Contains(w.run(fmt.Sprintf("第%d号", maxPending+19)).stdout, fmt.Sprintf("第%d号", maxPending+19)), false)
+
+	for range 2 { // 再攒够两次，旧的整块要清掉，内容不能丢也不能重复
+		for n := range maxPending + 1 {
+			w.pi(1000+n, fmt.Sprintf("新一批 第%d号 %d", n, time.Now().UnixNano()))
+		}
+		w.equal(len(w.json("紫色大象")), 1)
+	}
+	w.equal(wholes(), 2)
+	w.equal(w.json("新一批", "第5号")[0].Title[:len("新一批 第5号")], "新一批 第5号")
+
+	files, _ := filepath.Glob(w.home + "/.cache/resume/posts-*") // 清缓存的工具只删了其中一个文件，要能自己重建
+	for _, f := range files {
+		os.Remove(f)
+	}
+	w.equal(len(w.json("紫色大象")), 1)
+}
+
+func Test几个进程同时首次运行(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	for n := range maxPending + 50 {
+		w.pi(n, fmt.Sprintf("批量会话 第%d号", n))
+	}
+	out := make(chan result)
+	for range 6 {
+		go func() { out <- w.run("--json", "第33号") }()
+	}
+	for range 6 {
+		r := <-out
+		var got []item
+		json.Unmarshal([]byte(r.stdout), &got)
+		if r.code != 0 || r.stderr != "" || len(got) == 0 || got[0].Title != "批量会话 第33号" {
+			t.Errorf("%+v", r)
+		}
+	}
+}
+
+func Test会话目录是软链接也能找到(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.write(w.home+"/disk/2026/12/r.jsonl", jsonl(M{"type": "session_meta", "payload": M{"id": id(7), "cwd": w.repo, "source": "cli"}},
+		M{"type": "response_item", "timestamp": "2026-12-01T00:00:00Z", "payload": M{"type": "message", "role": "user", "content": []M{{"type": "input_text", "text": "放在别的盘上"}}}}))
+	os.MkdirAll(w.home+"/.codex", 0o755)
+	os.Symlink(w.home+"/disk", w.home+"/.codex/sessions")
+	w.equal(len(w.json("放在别的盘上")), 1)
+}
+
+func Test字面命中不受切词影响(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.pi(1, "看下 JY-1234 和 go.mod，C++ 的 café 页面")
+	w.pi(2, "JY 项目第 1234 行，go 的 mod 文件，C 语言")
+	for q, want := range map[string]int{"JY-1234": 1, "y-12": 1, "go.mod": 1, "C++": 1, "café": 1, "1234 行": 2, "看下 JY-1234": 1} {
+		got := w.json(strings.Fields(q)...)
+		if len(got) == 0 || got[0].ID[:8] != fmt.Sprintf("%08d", want) {
+			t.Errorf("搜 %q 得到 %v", q, got)
+		}
+	}
+	w.equal(len(w.json("C++")), 2) // 第二个只命中 c，排在后面
+	w.match(w.json("cafe")[0].Title, "café")
 }

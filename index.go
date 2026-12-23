@@ -4,19 +4,22 @@ import (
 	"bytes"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"golang.org/x/term"
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
 )
 
 var (
@@ -42,7 +45,7 @@ func isJSONL(f string) bool {
 }
 
 func walk(agent, root string) (out [][2]string) {
-	filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+	filepath.WalkDir(root+"/", func(p string, d fs.DirEntry, err error) error { // 结尾的 / 让它也能走进软链接
 		if err == nil && !d.IsDir() && isJSONL(p) {
 			out = append(out, [2]string{agent, p})
 		}
@@ -51,24 +54,32 @@ func walk(agent, root string) (out [][2]string) {
 	return
 }
 
+func names(dir string) []string {
+	f, err := os.Open(dir)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	list, _ := f.Readdirnames(-1)
+	return list
+}
+
 // 本机所有会话文件：{agent, 路径}
 func localFiles() (out [][2]string) {
 	// claude 第三层起是子 agent 的记录，只取前两层
 	for _, a := range []string{"claude", "pi"} {
-		dirs, _ := os.ReadDir(local[a])
-		for _, d := range dirs {
-			files, _ := os.ReadDir(filepath.Join(local[a], d.Name()))
-			for _, f := range files {
-				if isJSONL(f.Name()) {
-					out = append(out, [2]string{a, filepath.Join(local[a], d.Name(), f.Name())})
+		for _, d := range names(local[a]) {
+			dir := local[a] + "/" + d + "/"
+			for _, f := range names(dir) {
+				if isJSONL(f) {
+					out = append(out, [2]string{a, dir + f})
 				}
 			}
 		}
 	}
 	out = append(out, walk("codex", local["codex"])...)
-	dirs, _ := os.ReadDir(agyDir + "/brain")
-	for _, d := range dirs {
-		out = append(out, [2]string{"agy", agyDir + "/brain/" + d.Name() + "/.system_generated/logs/transcript.jsonl"})
+	for _, d := range names(agyDir + "/brain") {
+		out = append(out, [2]string{"agy", agyDir + "/brain/" + d + "/.system_generated/logs/transcript.jsonl"})
 	}
 	return
 }
@@ -127,35 +138,70 @@ func sideInfo() map[string]side {
 	return info
 }
 
-const schema = 5 // 改了解析、分词或表结构就加一，旧索引会自动重建
+const schema = 6 // 改了解析、分词或表结构就加一，旧索引会自动重建
 
 func open(file string) (*sql.DB, error) {
 	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil { // 索引含对话正文
 		return nil, err
 	}
-	return sql.Open("sqlite", (&url.URL{Scheme: "file", Path: file, RawQuery: "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_txlock=immediate"}).String())
-}
-
-func openIndex() (*sql.DB, error) {
-	db, err := open(home + "/.cache/resume/index.db")
+	db, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: file, RawQuery: "_pragma=busy_timeout(30000)&_pragma=journal_mode(WAL)&_txlock=immediate"}).String())
 	if err != nil {
 		return nil, err
 	}
-	var v int
-	if err := db.QueryRow("PRAGMA user_version").Scan(&v); err != nil {
-		return nil, fmt.Errorf("打不开索引：%w。在沙箱里运行时，要允许写 ~/.cache/resume 和 ~/.local/share/resume", err)
-	}
-	if v != schema {
-		if _, err := db.Exec(fmt.Sprintf("DROP TABLE IF EXISTS s; DROP TABLE IF EXISTS f; PRAGMA user_version=%d", schema)); err != nil {
-			return nil, err
+	db.SetMaxIdleConns(runtime.NumCPU()) // 默认只留 2 个，几个线程同时查时会反复开关数据库
+	for range 500 {                      // 几个进程同时把新库切到 WAL 时，SQLite 会立刻报忙，不等 busy_timeout
+		var busy *sqlite.Error
+		if err = db.Ping(); !errors.As(err, &busy) || busy.Code()&0xff != 5 {
+			break
 		}
+		time.Sleep(20 * time.Millisecond)
 	}
-	// f 的 rowid = s.rowid * 10000 + 段号
-	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS s(file TEXT PRIMARY KEY, stamp TEXT, id TEXT, agent TEXT, cwd TEXT, branch TEXT, title TEXT, t INTEGER, hidden INTEGER, yolo INTEGER, head TEXT, prompts TEXT, replies TEXT);
-		CREATE INDEX IF NOT EXISTS s_t ON s(t);
-		CREATE VIRTUAL TABLE IF NOT EXISTS f USING fts5(title, mine, reply, content='', contentless_delete=1);
-		CREATE VIRTUAL TABLE IF NOT EXISTS v USING fts5vocab(f, row)`) // v：每个词出现在多少段里
-	return db, err
+	if err != nil {
+		return nil, fmt.Errorf("打不开 %s：%w。在沙箱里运行时，要允许写 ~/.cache/resume 和 ~/.local/share/resume", file, err)
+	}
+	return db, nil
+}
+
+func openIndex() (*sql.DB, error) {
+	db, err := open(cacheDir() + "index.db")
+	if err != nil {
+		return nil, err
+	}
+	ready := func(q interface {
+		QueryRow(string, ...any) *sql.Row
+	}) (bool, error) {
+		var v int
+		var posts string
+		if err := q.QueryRow("PRAGMA user_version").Scan(&v); err != nil || v != schema {
+			return false, err
+		}
+		if err := q.QueryRow("SELECT seg FROM post WHERE row=0").Scan(&posts); err != nil {
+			return err == sql.ErrNoRows, nil
+		}
+		return exists(cacheDir() + posts), nil // 清缓存的工具可能只删了其中一个文件
+	}
+	if ok, err := ready(db); err != nil || ok {
+		return db, err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if ok, err := ready(tx); err != nil || ok { // 等锁的时候别的进程已经建好了
+		return db, err
+	}
+	// 行号不能重复使用（AUTOINCREMENT）：倒排索引靠它认出作废的会话。正文单独一张表，扫会话列表时不用翻过它们
+	if _, err := tx.Exec(fmt.Sprintf(`DROP TABLE IF EXISTS s; DROP TABLE IF EXISTS body; DROP TABLE IF EXISTS post; DROP TABLE IF EXISTS v; DROP TABLE IF EXISTS f;
+		CREATE TABLE s(row INTEGER PRIMARY KEY AUTOINCREMENT, file TEXT UNIQUE, stamp TEXT, id TEXT, agent TEXT, cwd TEXT, branch TEXT, title TEXT, t INTEGER, hidden INTEGER, yolo INTEGER);
+		CREATE INDEX s_t ON s(t);
+		CREATE INDEX s_cwd ON s(agent, cwd);
+		CREATE TABLE body(row INTEGER PRIMARY KEY, prompts TEXT, replies TEXT);
+		CREATE TABLE post(row INTEGER PRIMARY KEY, seg BLOB);
+		PRAGMA user_version=%d`, schema)); err != nil {
+		return nil, err
+	}
+	return db, tx.Commit()
 }
 
 type job struct {
@@ -163,8 +209,7 @@ type job struct {
 	s                  *parsed
 	cwd, title         string
 	hidden             bool
-	head               string // 分过词的标题、目录、分支
-	chunks             []chunk
+	posts              []byte // 这个会话的倒排索引
 	err                error
 }
 
@@ -189,11 +234,11 @@ func (j *job) prepare(info map[string]side) {
 	if j.hidden {
 		return
 	}
-	j.head = tokenize(j.title + " " + place(j.cwd) + " " + s.branch)
-	j.chunks = chunks(s)
-	for i := range j.chunks {
-		j.chunks[i].text = tokenize(j.chunks[i].text)
-	}
+	b := newBuilder()
+	b.session(s.t, strings.Join([]string{j.title, j.cwd, s.branch, s.id, j.agent}, " "), j.title+" "+place(j.cwd)+" "+s.branch, chunks(s))
+	var out bytes.Buffer
+	b.write(&out)
+	j.posts = out.Bytes()
 }
 
 func first(list ...string) string {
@@ -205,82 +250,81 @@ func first(list ...string) string {
 	return ""
 }
 
-func (j *job) save(tx *sql.Tx) error {
+const putSession = "INSERT OR REPLACE INTO s(file, stamp, id, agent, cwd, branch, title, t, hidden, yolo) VALUES(?,?,?,?,?,?,?,?,?,?)"
+
+// whole 不为空时，倒排索引并进去，否则单独存一小块
+func (j *job) save(tx *sql.Tx, whole *builder) error {
 	if err := drop(tx, j.file); err != nil {
 		return err
 	}
 	s := j.s
-	res, err := tx.Exec("INSERT INTO s VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", j.file, j.stamp, s.id, j.agent, j.cwd, s.branch, j.title, s.t, j.hidden, s.yolo,
-		strings.Join([]string{j.title, j.cwd, s.branch, s.id, j.agent}, "\n"), strings.Join(s.prompts, "\n\n"), strings.Join(s.replies, "\n\n"))
-	if err != nil || len(j.chunks) == 0 {
+	res, err := tx.Exec(putSession, j.file, j.stamp, s.id, j.agent, j.cwd, s.branch, j.title, s.t, j.hidden, s.yolo)
+	if err != nil || j.hidden {
 		return err
 	}
 	row, _ := res.LastInsertId()
-	put, err := tx.Prepare("INSERT INTO f(rowid, title, mine, reply) VALUES(?,?,?,?)")
-	if err != nil {
+	le.PutUint64(j.posts[16:], uint64(row))
+	if whole != nil {
+		whole.merge(parseSegment(j.posts), nil)
+	} else if _, err := tx.Exec("INSERT INTO post VALUES(?,?)", row, j.posts); err != nil {
 		return err
 	}
-	defer put.Close()
-	for n, c := range j.chunks {
-		mine, reply := c.text, ""
-		if !c.mine {
-			mine, reply = "", c.text
-		}
-		if _, err := put.Exec(row*10000+int64(n), j.head, mine, reply); err != nil {
-			return err
-		}
-	}
-	return nil
+	_, err = tx.Exec("INSERT INTO body VALUES(?,?,?)", row, strings.Join(s.prompts, "\n\n"), strings.Join(s.replies, "\n\n"))
+	return err
 }
 
 func drop(tx *sql.Tx, file string) error {
 	var row int64
-	switch err := tx.QueryRow("SELECT rowid FROM s WHERE file=?", file).Scan(&row); err {
+	switch err := tx.QueryRow("SELECT row FROM s WHERE file=?", file).Scan(&row); err {
 	case nil:
 	case sql.ErrNoRows:
 		return nil
 	default:
 		return err
 	}
-	if _, err := tx.Exec("DELETE FROM f WHERE rowid BETWEEN ? AND ?", row*10000, row*10000+maxChunks); err != nil {
+	for _, q := range []string{"DELETE FROM s WHERE row=?", "DELETE FROM body WHERE row=?"} {
+		if _, err := tx.Exec(q, row); err != nil {
+			return err
+		}
+	}
+	res, err := tx.Exec("DELETE FROM post WHERE row=?", row)
+	if err != nil {
 		return err
 	}
-	_, err := tx.Exec("DELETE FROM s WHERE file=?", file)
+	if n, _ := res.RowsAffected(); n == 0 { // 在整块里，只能先记下作废
+		_, err = tx.Exec("INSERT INTO post VALUES(?, NULL)", row)
+	}
 	return err
 }
 
 // 让索引跟上磁盘：只重读改过的文件，删掉已不存在的
 func refresh(db *sql.DB) error {
-	known := map[string]string{}
-	rows, err := db.Query("SELECT file, stamp FROM s WHERE agent<>'shell'")
+	files := make(chan [][2]string, 1)
+	go func() { files <- localFiles() }()
+	known, err := pairs(db, "SELECT file, stamp FROM s WHERE agent<>'shell'")
 	if err != nil {
-		return err
-	}
-	for rows.Next() {
-		var f, stamp string
-		if err := rows.Scan(&f, &stamp); err != nil {
-			return err
-		}
-		known[f] = stamp
-	}
-	if err := rows.Err(); err != nil {
 		return err
 	}
 	var todo []*job
 	seen := map[string]bool{}
 	check := func(files [][2]string) {
-		for _, f := range files {
-			st, err := os.Stat(f[1])
-			if err != nil {
+		stamps := make([]string, len(files))
+		parallel(len(files), func(i int) {
+			if st, err := os.Stat(files[i][1]); err == nil {
+				stamps[i] = fmt.Sprintf("%d:%d", st.ModTime().UnixNano(), st.Size())
+			}
+		})
+		for i, f := range files {
+			if stamps[i] == "" {
 				continue
 			}
 			seen[f[1]] = true
-			if stamp := fmt.Sprintf("%d:%d", st.ModTime().UnixNano(), st.Size()); known[f[1]] != stamp {
-				todo = append(todo, &job{agent: f[0], file: f[1], stamp: stamp})
+			if known[f[1]] != stamps[i] {
+				todo = append(todo, &job{agent: f[0], file: f[1], stamp: stamps[i]})
 			}
 		}
 	}
-	check(localFiles())
+	check(<-files)
 	// 归档文件不再变化，清单变了才重扫；移动硬盘没插时保留旧索引
 	manifest, mstamp := archive+"/MANIFEST.tsv", ""
 	if st, err := os.Stat(manifest); err == nil {
@@ -306,11 +350,24 @@ func refresh(db *sql.DB) error {
 	if err != nil {
 		return err
 	}
-	defer func() { tx.Rollback() }()
+	defer tx.Rollback()
 	for _, f := range gone {
 		if err := drop(tx, f); err != nil {
 			return err
 		}
+	}
+	todo = slices.DeleteFunc(todo, func(j *job) bool { // 等锁的时候，别的 resume 可能已经更新过
+		var stamp string
+		tx.QueryRow("SELECT stamp FROM s WHERE file=?", j.file).Scan(&stamp)
+		return stamp == j.stamp
+	})
+	var pending int
+	if err := tx.QueryRow("SELECT count(*) FROM post").Scan(&pending); err != nil {
+		return err
+	}
+	var whole *builder // 改动攒多了，这次就合成新的整块
+	if pending+len(todo) > maxPending {
+		whole = newBuilder()
 	}
 
 	if len(todo) > 0 {
@@ -338,32 +395,43 @@ func refresh(db *sql.DB) error {
 		for j := range out {
 			if j.err != nil {
 				fmt.Fprintf(os.Stderr, "跳过读不了的文件 %s：%v\n", j.file, j.err)
-			} else if err := j.save(tx); err != nil {
+			} else if err := j.save(tx, whole); err != nil {
 				return err
 			}
 			*j = job{} // 正文已入库，尽早释放
-			if n++; n%100 == 0 {
-				if loud {
-					fmt.Fprintf(os.Stderr, "\r建立索引 %d/%d…", n, len(todo))
-				}
-				if err := tx.Commit(); err != nil {
-					return err
-				}
-				if tx, err = db.Begin(); err != nil {
-					return err
-				}
+			if n++; loud && n%100 == 0 {
+				fmt.Fprintf(os.Stderr, "\r建立索引 %d/%d…", n, len(todo))
 			}
 		}
 		if loud {
 			fmt.Fprint(os.Stderr, "\r\x1b[K")
 		}
 	}
+	if whole != nil {
+		if err := compact(tx, whole); err != nil {
+			return err
+		}
+	}
 	if rescan {
-		if _, err := tx.Exec("INSERT OR REPLACE INTO s VALUES(?,?,'','','','','',0,1,0,'','','')", manifest, mstamp); err != nil {
+		if _, err := tx.Exec(putSession, manifest, mstamp, "", "", "", "", "", 0, true, false); err != nil {
 			return err
 		}
 	}
 	return tx.Commit()
+}
+
+// 把 n 件事分给一半的核同时做
+func parallel(n int, do func(i int)) {
+	var wg sync.WaitGroup
+	workers := min(n, max(1, runtime.NumCPU()/2))
+	for w := range workers {
+		wg.Go(func() {
+			for i := w; i < n; i += workers {
+				do(i)
+			}
+		})
+	}
+	wg.Wait()
 }
 
 // 工作树删掉后要靠分支重建，pi 和 agy 又不记分支，所以另存一份。它无法从别处重建，不放在 .cache 里
@@ -377,37 +445,34 @@ func openNotes() (*sql.DB, error) {
 
 const putNote = "INSERT OR REPLACE INTO n VALUES(?,?,?,?,?,?)"
 
-// 没有会话的现存工作树也要能找到。直接读 .git/worktrees，比逐仓跑 git 快得多
+// 没有会话的现存工作树也要能找到。直接读 .git/worktrees，比逐仓跑 git 快得多。通常什么都没变，那就什么都不写
 func refreshTrees(db *sql.DB) error {
 	cwds, err := liveDirs(db)
 	if err != nil {
 		return err
 	}
-	repos := map[string]bool{}
-	for _, d := range cwds {
-		if r := mainRepo(d); r != "" {
-			repos[r] = true
-		}
-	}
+	repos := make([]string, len(cwds))
+	parallel(len(cwds), func(i int) { repos[i] = mainRepo(cwds[i]) })
+	slices.Sort(repos)
+
 	notes, err := openNotes()
 	if err != nil {
 		return err
 	}
 	defer notes.Close()
-	ntx, err := notes.Begin()
+	noted, err := pairs(notes, "SELECT id, repo||char(10)||branch FROM n WHERE id LIKE 'tree:%'")
 	if err != nil {
 		return err
 	}
-	defer ntx.Rollback()
-	tx, err := db.Begin()
+	shown, err := pairs(db, "SELECT file, branch||char(10)||t FROM s WHERE agent='shell'")
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
-	if _, err := tx.Exec("DELETE FROM s WHERE agent='shell'"); err != nil {
-		return err
-	}
-	for repo := range repos {
+	idle := map[string]string{} // 没有会话的工作树 → 分支、时间
+	for _, repo := range slices.Compact(repos) {
+		if repo == "" {
+			continue
+		}
 		metas, _ := os.ReadDir(repo + "/.git/worktrees")
 	next:
 		for _, m := range metas {
@@ -420,24 +485,55 @@ func refreshTrees(db *sql.DB) error {
 				continue
 			}
 			branch := strings.TrimPrefix(strings.TrimSpace(string(head)), "ref: refs/heads/") // 游离状态时是提交号
-			if _, err := ntx.Exec(putNote, "tree:"+tree, tree, repo, branch, branch, time.Now().UnixMilli()); err != nil {
-				return err
+			if noted["tree:"+tree] != repo+"\n"+branch {
+				if _, err := notes.Exec(putNote, "tree:"+tree, tree, repo, branch, branch, time.Now().UnixMilli()); err != nil {
+					return err
+				}
 			}
 			for _, c := range cwds {
 				if c == tree || strings.HasPrefix(c, tree+"/") {
 					continue next
 				}
 			}
-			if _, err := tx.Exec("INSERT OR REPLACE INTO s VALUES(?,'',?,'shell',?,?,?,?,0,0,?,'','')", "tree:"+tree, tree, tree, branch, "（无会话）"+branch,
-				st.ModTime().UnixMilli(), tree+"\n"+branch+"\nshell"); err != nil {
-				return err
-			}
+			idle["tree:"+tree] = branch + "\n" + strconv.FormatInt(st.ModTime().UnixMilli(), 10)
 		}
 	}
-	if err := ntx.Commit(); err != nil {
+	if maps.Equal(idle, shown) {
+		return nil
+	}
+	tx, err := db.Begin()
+	if err != nil {
 		return err
 	}
+	defer tx.Rollback()
+	if _, err := tx.Exec("DELETE FROM s WHERE agent='shell'"); err != nil {
+		return err
+	}
+	for file, v := range idle {
+		tree := strings.TrimPrefix(file, "tree:")
+		branch, t, _ := strings.Cut(v, "\n")
+		if _, err := tx.Exec(putSession, file, "", tree, "shell", tree, branch, "（无会话）"+branch, t, false, false); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
+}
+
+func pairs(db *sql.DB, query string) (map[string]string, error) {
+	rows, err := db.Query(query)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var k, v string
+		if err := rows.Scan(&k, &v); err != nil {
+			return nil, err
+		}
+		out[k] = v
+	}
+	return out, rows.Err()
 }
 
 // 会话用过、现在还在的目录

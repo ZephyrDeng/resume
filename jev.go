@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -48,7 +49,7 @@ func rerank(db *sql.DB, q string, list []*session) error {
 		}
 		criteria[fmt.Sprintf("s%d", i)] = obj{
 			"title": redact(s.title, 0, len(s.title)), "project": place(s.cwd), "date": time.UnixMilli(s.t).Format(time.DateOnly),
-			"first": cut(redact(s.prompts, 0, step(s.prompts, 0, 400)), 140), "hit": bestPassage(s.prompts+"\n"+s.replies, words(q)),
+			"first": cut(redact(s.prompts, 0, step(s.prompts, 0, 400)), 140), "hit": bestPassage(s.prompts+"\n"+s.replies, slices.Collect(tokens(strings.ToLower(q)))),
 		}
 		s.prompts, s.replies = "", ""
 	}

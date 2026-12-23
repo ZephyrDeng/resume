@@ -6,12 +6,16 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"iter"
 	"os"
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/klauspost/compress/zstd"
+	"golang.org/x/text/unicode/norm"
 )
 
 // 解析：只留真人输入和 agent 正文，丢掉注入的技能清单、系统提醒、工具输出
@@ -239,52 +243,77 @@ func dropInjected(t string) string {
 	return out.String() + t[keep:]
 }
 
-// 分词与分段：中文切成相邻两字，英文数字交给 FTS5 自带分词
+// 分词与分段
 
-func isCJK(c rune) bool { return c >= 0x3400 && c <= 0x9fff }
-
-func tokenize(t string) string {
-	var out strings.Builder
-	out.Grow(len(t) * 2)
-	var prev rune
-	run := 0
-	end := func() {
-		if run == 1 {
-			out.WriteRune(prev)
-		}
-		if run > 0 {
-			out.WriteByte(' ')
-		}
-		run = 0
-	}
-	for _, c := range t {
-		if !isCJK(c) {
-			end()
-			out.WriteRune(c)
-			continue
-		}
-		if run != 1 {
-			out.WriteByte(' ')
-		}
-		if run > 0 {
-			out.WriteRune(prev)
-			out.WriteRune(c)
-		}
-		prev = c
-		run++
-	}
-	end()
-	return out.String()
+// 中日韩文字没有空格可依，按相邻两字切
+func isCJK(c rune) bool {
+	return c >= 0x3400 && c <= 0x9fff || c >= 0xac00 && c <= 0xd7a3 || c > 0x3040 && c < 0x3100 && c != '・'
 }
 
-const maxChunks = 9999
+func inWord(c rune) bool {
+	return unicode.IsLetter(c) || unicode.IsNumber(c) || unicode.Is(unicode.Mn, c)
+}
+
+func sameWord(a, b rune) bool { return inWord(a) && inWord(b) && isCJK(a) == isCJK(b) }
+
+// 依次给出相邻两字的中日韩文字、连续的字母数字；每个词都是 t 里的一截
+func tokens(t string) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		from, last, run := -1, 0, 0 // 字母数字的起点；上一个汉字的位置、连着几个
+		for i, c := range t {
+			if isCJK(c) {
+				if from >= 0 && !yield(t[from:i]) || run > 0 && !yield(t[last:i+utf8.RuneLen(c)]) {
+					return
+				}
+				from, last, run = -1, i, run+1
+				continue
+			}
+			if run == 1 && !yield(t[last:i]) {
+				return
+			}
+			run = 0
+			if inWord(c) {
+				if from < 0 {
+					from = i
+				}
+			} else if from >= 0 {
+				if !yield(t[from:i]) {
+					return
+				}
+				from = -1
+			}
+		}
+		if from >= 0 {
+			yield(t[from:])
+		} else if run == 1 {
+			yield(t[last:])
+		}
+	}
+}
+
+// 去掉拉丁字母的重音符号：é → e
+func unaccent(t string) string {
+	accent := func(c rune) bool { return c >= 0xc0 && c < 0x370 || c >= 0x1e00 && c < 0x1f00 }
+	if strings.IndexFunc(t, accent) < 0 {
+		return t
+	}
+	return strings.Map(func(c rune) rune {
+		if c >= 0x300 && c < 0x370 {
+			return -1 // 单独的重音符号
+		}
+		if accent(c) {
+			c, _ = utf8.DecodeRune(norm.NFD.Bytes([]byte(string(c))))
+		}
+		return c
+	}, t)
+}
 
 type chunk struct {
 	mine bool
 	text string
 }
 
-// 相邻的短消息并成一段，长消息按 600 字切开
+// 相邻的短消息并成一段，长消息每 600 字左右切开
 func chunks(s *parsed) []chunk {
 	var out []chunk
 	for _, part := range []struct {
@@ -300,13 +329,17 @@ func chunks(s *parsed) []chunk {
 			}
 			buf = append(append(buf, msg...), '\n')
 			for len(buf) > 900 {
-				out = append(out, chunk{part.mine, string(buf[:600])})
-				buf = buf[600:]
+				end := 600
+				for end < 900 && sameWord(buf[end-1], buf[end]) { // 从词的中间切开，这个词就搜不到了
+					end++
+				}
+				out = append(out, chunk{part.mine, string(buf[:end])})
+				buf = buf[end:]
 			}
 		}
 		if strings.TrimSpace(string(buf)) != "" {
 			out = append(out, chunk{part.mine, string(buf)})
 		}
 	}
-	return out[:min(len(out), maxChunks)] // shortcut: 每个会话最多 9999 段（约 600 万字），超出的只剩精确匹配能搜到
+	return out
 }

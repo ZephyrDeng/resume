@@ -1,15 +1,16 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
 	"runtime"
 	"slices"
 	"strings"
-	"sync"
 )
 
 type session struct {
@@ -23,19 +24,24 @@ type session struct {
 func (s *session) archived() bool { return inArchive(s.file) }
 
 func (s *session) load(db *sql.DB) error {
-	return db.QueryRow("SELECT prompts, replies FROM s WHERE rowid=?", s.row).Scan(&s.prompts, &s.replies)
+	err := db.QueryRow("SELECT prompts, replies FROM body WHERE row=?", s.row).Scan(&s.prompts, &s.replies)
+	if err == sql.ErrNoRows { // 没有会话的工作树
+		return nil
+	}
+	return err
 }
 
-const cols = "rowid,file,id,agent,cwd,branch,title,t,yolo"
+const cols = "row,file,id,agent,cwd,branch,title,t,yolo"
 
 func (s *session) fields() []any {
 	return []any{&s.row, &s.file, &s.id, &s.agent, &s.cwd, &s.branch, &s.title, &s.t, &s.yolo}
 }
 
 type hit struct {
-	row  int64
-	tier int
-	t    int64
+	row   int64
+	tier  int
+	t     int64
+	check bool
 }
 
 func hits(db *sql.DB, query string, args ...any) (out []hit, err error) {
@@ -57,102 +63,106 @@ func hits(db *sql.DB, query string, args ...any) (out []hit, err error) {
 var likeEscape = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 
 // 第一路：所有词都字面命中。标题、路径、分支命中的在前，然后是你说过的话、agent 的回复，同档按最近活动
-func exact(db *sql.DB, q string, limit int) ([]hit, error) {
-	var likes []any
-	terms := strings.Fields(q)
-	slices.SortStableFunc(terms, func(a, b string) int { return len(b) - len(a) }) // 长词少见，先比它能最快排除不相干的会话
-	for _, t := range terms {
-		likes = append(likes, "%"+likeEscape.Replace(t)+"%")
+func exact(db *sql.DB, x *posts, q string, limit int) ([]hit, error) {
+	terms := strings.Fields(lower(q))
+	if len(terms) == 0 {
+		return hits(db, "SELECT row, 0, t FROM s WHERE hidden=0 ORDER BY t DESC LIMIT ?", limit)
 	}
-	// 每个词都要在其中一列出现
-	all := func(columns ...string) string {
-		var and []string
-		for i := range likes {
-			var or []string
-			for _, c := range columns {
-				or = append(or, fmt.Sprintf(`%s LIKE ?%d ESCAPE '\'`, c, i+1))
-			}
-			and = append(and, "("+strings.Join(or, " OR ")+")")
-		}
-		if and == nil {
-			return "1"
-		}
-		return strings.Join(and, " AND ")
-	}
-	// 要把所有正文扫一遍，是搜索里最慢的一步，所以分给几个连接同时扫
-	n := max(1, runtime.NumCPU()/2)
-	if likes == nil {
-		n = 1 // 没有关键词就不用看正文
-	}
-	parts, errs := make([][]hit, n), make([]error, n)
-	var wg sync.WaitGroup
-	for i := range n {
-		wg.Go(func() {
-			parts[i], errs[i] = hits(db, fmt.Sprintf(`SELECT rowid, CASE WHEN %s THEN 0 WHEN %s THEN 1 ELSE 2 END tier, t
-				FROM s WHERE hidden=0 AND rowid%%%d=%d AND %s ORDER BY tier, t DESC LIMIT %d`,
-				all("head"), all("head", "prompts"), n, i, all("head", "prompts", "replies"), limit), likes...)
-		})
-	}
-	wg.Wait()
-	merged := slices.Concat(parts...)
-	slices.SortFunc(merged, func(a, b hit) int {
-		return cmp.Or(cmp.Compare(a.tier, b.tier), cmp.Compare(b.t, a.t), cmp.Compare(a.row, b.row))
-	})
-	return merged[:min(len(merged), limit)], errors.Join(errs...)
-}
-
-var (
-	word     = regexp.MustCompile(`[\p{L}\p{N}]+`)
-	asciiEnd = regexp.MustCompile(`^\w{2,}$`)
-)
-
-// 中文是相邻两字，其余是整词
-func words(q string) []string { return word.FindAllString(tokenize(strings.ToLower(q)), -1) }
-
-// 第二路：允许只命中部分词，按最相关的那一段打分（BM25），越罕见的词分量越重
-func fuzzy(db *sql.DB, q string, limit int) ([]hit, error) {
-	ws := words(q)
-	if len(ws) == 0 {
-		return nil, nil
-	}
-	prefix := asciiEnd.MatchString(ws[len(ws)-1]) // 最后一个词可能还没打完
-	var total int
-	if err := db.QueryRow("SELECT count(*) FROM f").Scan(&total); err != nil {
+	found, err := hits(db, "SELECT row, 0, t FROM s WHERE agent='shell'") // 没有会话的工作树不在倒排索引里
+	if err != nil {
 		return nil, err
 	}
-	var terms []string
-	for i, w := range ws {
-		if i == len(ws)-1 && prefix {
-			terms = append(terms, `"`+w+`"*`)
-			continue
-		}
-		// 一半以上的段落都有的词（a、the）在 BM25 里得分为 0，却最费时间
-		var in int
-		if err := db.QueryRow("SELECT doc FROM v WHERE term=?", w).Scan(&in); err != nil && err != sql.ErrNoRows {
+	for i := range found {
+		found[i].check = true
+	}
+	found = append(found, x.literal(terms)...)
+	order := func(a, b hit) int {
+		return cmp.Or(cmp.Compare(a.tier, b.tier), cmp.Compare(b.t, a.t), cmp.Compare(a.row, b.row))
+	}
+	slices.SortFunc(found, order)
+	var sure []hit // 核对只会让一条往后排，所以按顺序核对，前 limit 条都定下来就停
+	for size := max(limit, 100); len(found) > 0 && (len(sure) < limit || order(sure[limit-1], found[0]) > 0); size *= 2 {
+		some := found[:min(len(found), size)]
+		found = found[len(some):]
+		if err := verify(db, some, terms); err != nil {
 			return nil, err
 		}
-		if in*2 <= total {
-			terms = append(terms, `"`+w+`"`)
+		sure = append(sure, slices.DeleteFunc(some, func(h hit) bool { return h.tier == nowhere })...)
+		slices.SortFunc(sure, order)
+	}
+	return sure[:min(len(sure), limit)], nil
+}
+
+const nowhere = 3
+
+// 对着原文核对：每个词都在标题路径里是 0，都在标题路径或你说的话里是 1，要算上回复是 2，有词没出现是 nowhere
+func verify(db *sql.DB, hits []hit, terms []string) error {
+	var ids []int64
+	at := map[int64]*hit{}
+	for i := range hits {
+		if h := &hits[i]; h.check {
+			h.tier = nowhere
+			at[h.row], ids = h, append(ids, h.row)
 		}
 	}
-	if terms == nil {
-		return nil, nil // 剩下的都交给字面匹配
-	}
-	return hits(db, fmt.Sprintf(`WITH h AS MATERIALIZED (SELECT rowid/10000 r, bm25(f, 2, 1.5, 1) score FROM f WHERE f MATCH ?)
-		SELECT r, 0, 0 FROM h GROUP BY r ORDER BY min(score) LIMIT %d`, limit), strings.Join(terms, " OR "))
+	parts := slices.Collect(slices.Chunk(ids, max(50, len(ids)/max(1, runtime.NumCPU()/2)+1)))
+	errs := make([]error, len(parts))
+	parallel(len(parts), func(i int) {
+		var buf []byte
+		errs[i] = eachRow(db, "SELECT row, title||char(10)||cwd||char(10)||branch||char(10)||id||char(10)||agent, prompts, replies FROM s LEFT JOIN body USING(row)", parts[i], func(rows *sql.Rows) error {
+			var row int64
+			var raw [3]sql.RawBytes
+			if err := rows.Scan(&row, &raw[0], &raw[1], &raw[2]); err != nil {
+				return err
+			}
+			left, h := terms, at[row]
+			for tier, text := range raw {
+				buf = append(buf[:0], text...)
+				lowerBytes(buf)
+				left = slices.DeleteFunc(slices.Clone(left), func(t string) bool { return bytes.Contains(buf, []byte(t)) })
+				if len(left) == 0 {
+					h.tier = tier
+					return nil
+				}
+			}
+			return nil
+		})
+	})
+	return errors.Join(errs...)
 }
+
+// 一条语句取多行。逐行查的话，每次都要开始、结束一个事务，比读数据本身还慢
+func eachRow(db *sql.DB, query string, ids []int64, use func(*sql.Rows) error) error {
+	list, err := json.Marshal(ids)
+	if err != nil {
+		return err
+	}
+	rows, err := db.Query(query+" WHERE row IN (SELECT value FROM json_each(?))", string(list))
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		if err := use(rows); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
+var asciiEnd = regexp.MustCompile(`^\w{2,}$`)
 
 // 合并两路。多个词：标题路径全中的在前，其余按相关度；单个词没有相关度可比，按最近活动
 func rank(db *sql.DB, q string, limit int) ([]int64, error) {
-	var a, b []hit
-	var errA, errB error
-	var wg sync.WaitGroup
-	wg.Go(func() { a, errA = exact(db, q, limit) })
-	wg.Go(func() { b, errB = fuzzy(db, q, limit) })
-	wg.Wait()
-	if err := errors.Join(errA, errB); err != nil {
+	x, err := openPosts(db)
+	if err != nil {
 		return nil, err
 	}
+	a, err := exact(db, x, q, limit)
+	if err != nil {
+		return nil, err
+	}
+	b := x.relevant(q, limit)
 	merged := append(append([]hit{}, a...), b...)
 	if len(strings.Fields(q)) > 1 {
 		top := 0
@@ -177,29 +187,26 @@ func search(db *sql.DB, q string, limit int) ([]*session, error) {
 	if err != nil {
 		return nil, err
 	}
-	get, err := db.Prepare("SELECT " + cols + " FROM s WHERE rowid=?")
-	if err != nil {
-		return nil, err
-	}
-	defer get.Close()
-	var all, out []*session
-	here := map[string]bool{}
-	for _, r := range ids {
+	all, here := map[int64]*session{}, map[string]bool{}
+	if err := eachRow(db, "SELECT "+cols+" FROM s", ids, func(rows *sql.Rows) error {
 		s := &session{}
-		if err := get.QueryRow(r).Scan(s.fields()...); err == sql.ErrNoRows { // 另一个 resume 刚更新过索引
-			continue
-		} else if err != nil {
-			return nil, err
+		if err := rows.Scan(s.fields()...); err != nil {
+			return err
 		}
-		all = append(all, s)
+		all[s.row] = s
 		if !s.archived() {
 			here[s.id] = true
 		}
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 	// 归档里拷回本地的会话有两份，本地优先
+	var out []*session
 	seen := map[string]bool{}
-	for _, s := range all {
-		if seen[s.id] || (s.archived() && here[s.id]) {
+	for _, r := range ids {
+		s := all[r]
+		if s == nil || seen[s.id] || (s.archived() && here[s.id]) { // nil：另一个 resume 刚更新过索引
 			continue
 		}
 		seen[s.id] = true
@@ -209,7 +216,7 @@ func search(db *sql.DB, q string, limit int) ([]*session, error) {
 }
 
 func byID(db *sql.DB, prefix string) (*session, error) {
-	rows, err := db.Query("SELECT "+cols+",prompts,replies FROM s WHERE id LIKE ? ESCAPE '\\' AND id<>'' ORDER BY id=? DESC, substr(file,1,?)=?, t DESC",
+	rows, err := db.Query("SELECT "+cols+",coalesce(prompts,''),coalesce(replies,'') FROM s LEFT JOIN body USING(row) WHERE id LIKE ? ESCAPE '\\' AND id<>'' ORDER BY id=? DESC, substr(file,1,?)=?, t DESC",
 		likeEscape.Replace(prefix)+"%", prefix, len([]rune(archive)), archive)
 	if err != nil {
 		return nil, err
