@@ -27,7 +27,7 @@ import (
 // 改过的会话写进新的一块，旧块里的那份记为作废；相邻的块差不多大时就合并，所以块的个数始终很少。
 // 清单靠改名原子替换，读的人不用加锁；写的人用 lock 文件排队。
 
-const schema = 8 // 改了解析、分词或文件格式就加一，旧索引会自动重建
+const schema = 9 // 改了解析、分词或文件格式就加一，旧索引会自动重建
 
 func cacheDir() string { return home + "/.cache/resume/" }
 
@@ -42,9 +42,9 @@ type manifest struct {
 
 // 一块依次是（数字都是小端）：
 //
-//	正文：每个会话「你说的话、agent 的回复、发言顺序」
+//	正文：每个会话「你说的话、agent 的回复、发言顺序、工具调用」
 //	每个会话：时间、stamp、标志（各 8 字节）
-//	每个会话 6 个短字段在「短字段」里的起点（各 4 字节，末尾多一个终点）；3 段正文的起点（各 8 字节，同样多一个）
+//	每个会话 6 个短字段在「短字段」里的起点（各 4 字节，末尾多一个终点）；4 段正文的起点（各 8 字节，同样多一个）
 //	每个段落：属于第几个会话；词数<<2 | 种类（各 4 字节）
 //	每个词：在词表里的起点、它的列表的起点（各 4 字节，末尾多一个终点）；出现在几个段落里（4 字节）
 //	短字段
@@ -93,7 +93,7 @@ func parseSegment(name string, b []byte) (*segment, error) {
 	for _, part := range []struct {
 		to *[]byte
 		n  int
-	}{{&s.body, u64(foot, 0)}, {&s.recs, 24 * s.sessions}, {&s.metaAt, 24*s.sessions + 4}, {&s.bodyAt, 24*s.sessions + 8},
+	}{{&s.body, u64(foot, 0)}, {&s.recs, 24 * s.sessions}, {&s.metaAt, 24*s.sessions + 4}, {&s.bodyAt, 32*s.sessions + 8},
 		{&s.owner, 4 * s.docs}, {&s.size, 4 * s.docs}, {&s.wordAt, 4*s.terms + 4}, {&s.listAt, 4*s.terms + 4}, {&s.inDocs, 4 * s.terms},
 		{&s.meta, u64(foot, 4)}, {&s.wordList, u64(foot, 5)}, {&s.lists, u64(foot, 6)}} {
 		if part.n < 0 || part.n > len(rest) {
@@ -127,14 +127,15 @@ const ( // 正文
 	bPrompts = iota
 	bReplies
 	bTurns
+	bTools
 )
 
-func (s *segment) bodyOf(i, f int) []byte { return s.body[u64(s.bodyAt, 3*i+f):u64(s.bodyAt, 3*i+f+1)] }
+func (s *segment) bodyOf(i, f int) []byte { return s.body[u64(s.bodyAt, 4*i+f):u64(s.bodyAt, 4*i+f+1)] }
 
 func (s *segment) session(i int) *session {
 	f := func(n int) string { return text(s.field(i, n)) }
 	return &session{file: f(fFile), id: f(fID), agent: f(fAgent), cwd: f(fCwd), branch: f(fBranch), title: f(fTitle), t: s.time(i), yolo: s.is(i, isYolo),
-		prompts: text(s.bodyOf(i, bPrompts)), replies: text(s.bodyOf(i, bReplies)), turns: s.bodyOf(i, bTurns)}
+		prompts: text(s.bodyOf(i, bPrompts)), replies: text(s.bodyOf(i, bReplies)), turns: s.bodyOf(i, bTurns), calls: text(s.bodyOf(i, bTools))}
 }
 
 func (s *segment) word(term int) []byte {
@@ -205,7 +206,7 @@ func (b *builder) list(word string) *postings {
 	return l
 }
 
-func (b *builder) record(t int64, stamp uint64, flags int, fields [6][]byte, bodies [3][]byte) {
+func (b *builder) record(t int64, stamp uint64, flags int, fields [6][]byte, bodies [4][]byte) {
 	b.recs = le.AppendUint64(le.AppendUint64(le.AppendUint64(b.recs, uint64(t)), stamp), uint64(flags))
 	for _, f := range fields {
 		b.metaAt = le.AppendUint32(b.metaAt, uint32(len(b.meta)))
@@ -230,7 +231,7 @@ func (b *builder) add(s *session, stamp uint64, hidden bool, chunks []chunk) {
 		flags |= isHidden
 	}
 	b.record(s.t, stamp, flags, [6][]byte{[]byte(s.file), []byte(s.id), []byte(s.agent), []byte(s.cwd), []byte(s.branch), []byte(s.title)},
-		[3][]byte{[]byte(s.prompts), []byte(s.replies), s.turns})
+		[4][]byte{[]byte(s.prompts), []byte(s.replies), s.turns, []byte(s.calls)})
 	if hidden {
 		return
 	}
@@ -277,7 +278,7 @@ func (b *builder) merge(s *segment) {
 		if owners[i] = -1; !s.dead[i] {
 			owners[i] = b.sessions()
 			b.record(s.time(i), s.stamp(i), u64(s.recs, 3*i+2), [6][]byte{s.field(i, 0), s.field(i, 1), s.field(i, 2), s.field(i, 3), s.field(i, 4), s.field(i, 5)},
-				[3][]byte{s.bodyOf(i, 0), s.bodyOf(i, 1), s.bodyOf(i, 2)})
+				[4][]byte{s.bodyOf(i, 0), s.bodyOf(i, 1), s.bodyOf(i, 2), s.bodyOf(i, bTools)})
 		}
 	}
 	docs := make([]int, s.docs)

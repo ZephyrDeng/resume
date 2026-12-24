@@ -26,6 +26,7 @@ type unit struct {
 }
 
 type session struct {
+	calls, toolMatch                    string
 	file, id, agent, cwd, branch, title string
 	t                                   int64
 	yolo                                bool

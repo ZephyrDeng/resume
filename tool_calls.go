@@ -1,0 +1,111 @@
+package main
+
+import (
+	"encoding/json"
+	"maps"
+	"slices"
+	"strings"
+)
+
+const maxToolBytes = 32 << 10
+
+var toolName = lazyPattern(`^[[:alnum:]_./:-]{1,128}$`)
+var dangerousArg = lazyPattern(`(?i)token|password|passwd|access.key|api.key|secret|credential|cookie|auth|bearer|password|密码|密钥|private.key|://[^ /]+@|[A-Za-z_][A-Za-z_0-9]*=|--?(?:p|u|H)\s|data:image|base64`)
+
+// Deliberately narrow. Never ingest bodies, environment, stdin, diffs or results.
+func (p *parsed) call(name string, raw json.RawMessage) {
+	if p.calls.Len() >= maxToolBytes || !toolName().MatchString(name) || sensitive(name) && secret.MatchString(name) {
+		return
+	}
+	var params map[string]any
+	if len(raw) > 0 && len(raw) < 64<<10 {
+		if raw[0] == '"' {
+			var str string
+			if json.Unmarshal(raw, &str) == nil {
+				raw = []byte(str)
+			}
+		}
+		json.Unmarshal(raw, &params)
+	}
+	words := []string{name}
+	for _, key := range slices.Sorted(maps.Keys(params)) {
+		switch strings.ToLower(key) {
+		case "cmd", "command", "path", "file_path", "filepath", "workdir", "cwd", "directory", "pattern", "glob", "args", "limit", "offset", "line", "timeout", "timeout_ms":
+		default:
+			continue
+		}
+		v, _ := json.Marshal(params[key])
+		if len(v) > 1024 || dangerousArg().Match(v) || len(v) == 0 || v[0] == '{' {
+			continue
+		}
+		var value string
+		if json.Unmarshal(v, &value) != nil {
+			value = string(v)
+		}
+		if dangerousArg().MatchString(value) || strings.ContainsAny(value, "\r\n\x00") {
+			continue
+		}
+		words = append(words, key+"="+redact(value, 0, len(value)))
+	}
+	line := strings.Join(words, " ")
+	if len(line) <= 2048 && p.calls.Len()+len(line) < maxToolBytes {
+		p.calls.WriteString(line + "\n")
+	}
+}
+
+type toolPart struct {
+	Type, Name, Tool string
+	Arguments, Input json.RawMessage
+	Function         *struct {
+		Name      string
+		Arguments json.RawMessage
+	}
+	State struct{ Input json.RawMessage }
+}
+
+func (p *parsed) parts(raw []byte, kind string) {
+	if len(raw) > 512<<10 || len(raw) == 0 || raw[0] != '[' {
+		return
+	}
+	var parts []toolPart
+	if json.Unmarshal(raw, &parts) != nil {
+		return
+	}
+	for _, part := range parts {
+		switch kind {
+		case "claude":
+			if part.Type == "tool_use" {
+				p.call(part.Name, part.Input)
+			}
+		case "pi":
+			if part.Type == "toolCall" {
+				p.call(part.Name, part.Arguments)
+			}
+		case "openai":
+			if part.Function != nil && (part.Type == "function" || part.Type == "") {
+				p.call(part.Function.Name, part.Function.Arguments)
+			}
+		}
+	}
+}
+func byTool(v string) func(*segment, int) bool {
+	v = lower(v)
+	return func(s *segment, i int) bool {
+		b := s.bodyOf(i, bTools)
+		return len(b) > 0 && (v == "" || containsFold(b, v))
+	}
+}
+func toolHit(s *session, terms []string) string {
+	if len(terms) == 0 {
+		return ""
+	}
+	for l := range strings.Lines(s.calls) {
+		for _, term := range terms {
+			i := indexFold(bytesOf(l), lower(term))
+			if i >= 0 {
+				return "tool call · " + oneLine(l[step(l, i, -50):step(l, i, 110)])
+			}
+		}
+	}
+	return ""
+}

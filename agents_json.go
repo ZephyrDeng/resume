@@ -160,15 +160,18 @@ func parseCopilot(file string) (*parsed, error) {
 		var d struct {
 			Type, AgentID, Timestamp string
 			Data                     struct {
-				SessionID, AgentID, ParentToolCallID, Title, Content, InfoType, Message string
-				Detached                                                                string `json:"detachedFromSpawningParentSessionId"`
-				Context                                                                 struct{ Cwd, Branch string }
+				SessionID, AgentID, ParentToolCallID, Title, Content, InfoType, Message, ToolName string
+				Arguments                                                                         json.RawMessage
+				Detached                                                                          string `json:"detachedFromSpawningParentSessionId"`
+				Context                                                                           struct{ Cwd, Branch string }
 			}
 		}
 		if !decode(line, &d) || d.AgentID+d.Data.AgentID+d.Data.ParentToolCallID != "" { // 子 agent 说的
 			return
 		}
 		switch d.Type {
+		case "tool.execution_start":
+			s.call(d.Data.ToolName, d.Data.Arguments)
 		case "session.start":
 			s.id, s.cwd, s.branch = first(d.Data.SessionID, s.id), first(s.cwd, d.Data.Context.Cwd), first(s.branch, d.Data.Context.Branch)
 			s.hidden = s.hidden || d.Data.Detached != ""
@@ -507,10 +510,14 @@ func parseVibe(file string) (*parsed, error) {
 		yolo: info.AutoApprove || info.Config.AutoApprove || info.Profile.Name == "auto-approve"}
 	err = eachLine(dir+"/messages.jsonl", func(line []byte) {
 		var m struct {
-			Role    string
-			Content json.RawMessage
+			Role      string
+			Content   json.RawMessage
+			ToolCalls json.RawMessage `json:"tool_calls"`
 		}
 		if decode(line, &m) {
+			if m.Role == "assistant" {
+				s.parts(m.ToolCalls, "openai")
+			}
 			s.say(m.Role, textOf(m.Content), 0)
 		}
 	})

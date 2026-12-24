@@ -20,7 +20,8 @@ const usage = `resume [关键词…]          找会话；匹配标题、路径�
 resume -o <id>…           在新窗口恢复，id 可只写前几位
 
 关键词里可以写筛选条件：
-agent:claude,codex  -agent:pi      dir:backend,!test
+agent:claude,codex  -agent:pi      dir:backend,!test  branch:feat,!wip
+tool:bash   type:tool git status
 date:today  yesterday  week  month  <2d  >1w（单位 m h d w mo y）
 
 给 agent 和脚本用，不会打开选择器：
@@ -51,7 +52,7 @@ func cli(args []string) error {
 			words = append(words, args[i+1:]...)
 			break
 		}
-		if !strings.HasPrefix(a, "-") || strings.HasPrefix(a, "-agent:") || strings.HasPrefix(a, "-dir:") || strings.HasPrefix(a, "-date:") {
+		if !strings.HasPrefix(a, "-") || strings.HasPrefix(a, "-agent:") || strings.HasPrefix(a, "-dir:") || strings.HasPrefix(a, "-branch:") || strings.HasPrefix(a, "-type:") || strings.HasPrefix(a, "-tool:") || strings.HasPrefix(a, "-date:") {
 			words = append(words, a)
 			continue
 		}
@@ -204,7 +205,7 @@ func list(found []*session, q string, live map[string]running, asJSON bool) erro
 		for _, t := range strings.Fields(lower(q)) {
 			shown = shown && strings.Contains(head, t)
 		}
-		if shown {
+		if shown && s.toolMatch == "" {
 			continue
 		}
 		for _, e := range excerpts(s, q, 2) {

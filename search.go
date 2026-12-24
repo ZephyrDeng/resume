@@ -606,6 +606,9 @@ func (x *index) search(q query, limit int) []*session {
 			continue
 		}
 		seen[s.id] = true
+		if len(q.toolTerms) > 0 {
+			s.toolMatch = toolHit(s, q.toolTerms)
+		}
 		if out = append(out, s); len(out) == limit {
 			break
 		}

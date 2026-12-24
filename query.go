@@ -13,13 +13,15 @@ import (
 //	dir:backend,!test                              目录里含这段文字，不分大小写
 //	date:today  yesterday  week  month  <2d  >1w   单位 m h d w mo y
 type query struct {
-	text  string // 去掉筛选条件后的关键词
-	rules []func(s *segment, i int) bool
+	toolTerms []string
+	text      string // 去掉筛选条件后的关键词
+	rules     []func(s *segment, i int) bool
 }
 
 func parseQuery(q string, now time.Time) query {
 	var words []string
 	out := query{}
+	toolOnly := false
 	for _, w := range strings.Fields(q) {
 		key, list, ok := strings.Cut(w, ":")
 		key, not := strings.CutPrefix(strings.ToLower(key), "-")
@@ -28,6 +30,16 @@ func parseQuery(q string, now time.Time) query {
 		case !ok:
 		case key == "agent":
 			match = byAgent
+		case key == "branch":
+			match = func(v string) func(*segment, int) bool {
+				v = strings.ToLower(v)
+				return func(s *segment, i int) bool { return strings.Contains(strings.ToLower(text(s.field(i, fBranch))), v) }
+			}
+		case key == "tool":
+			match = byTool
+		case key == "type" && list == "tool":
+			toolOnly = !not
+			match = func(string) func(*segment, int) bool { return byTool("") }
 		case key == "dir":
 			match = byDir
 		case key == "date":
@@ -46,6 +58,9 @@ func parseQuery(q string, now time.Time) query {
 			if inverted != not {
 				none = append(none, match(v))
 			} else {
+				if key == "tool" {
+					out.toolTerms = append(out.toolTerms, v)
+				}
 				any = append(any, match(v))
 			}
 		}
@@ -62,7 +77,17 @@ func parseQuery(q string, now time.Time) query {
 			out.rules = append(out.rules, func(s *segment, i int) bool { return !slices.ContainsFunc(none, hit(s, i)) })
 		}
 	}
-	out.text = strings.Join(words, " ")
+	if toolOnly {
+		for _, v := range words {
+			out.rules = append(out.rules, byTool(v))
+		}
+		out.toolTerms = append(out.toolTerms, words...)
+		if len(out.toolTerms) == 0 {
+			out.toolTerms = []string{""}
+		}
+	} else {
+		out.text = strings.Join(words, " ")
+	}
 	return out
 }
 

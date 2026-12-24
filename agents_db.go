@@ -371,9 +371,16 @@ func parseOpenCode(file string) (*parsed, error) {
 		}
 		return s, err
 	}
-	rows, err = rowsOf(db, `SELECT json_extract(m.data, '$.role') role, json_extract(p.data, '$.text') text, json_extract(p.data, '$.synthetic') auto
-		FROM part p JOIN message m ON m.id=p.message_id WHERE p.session_id=? AND json_extract(p.data, '$.type')='text' ORDER BY m.time_created, m.id, p.time_created, p.id`, id)
+	rows, err = rowsOf(db, `SELECT CASE WHEN json_extract(p.data,'$.type')='tool' THEN p.data END tool,json_extract(m.data, '$.role') role, json_extract(p.data, '$.text') text, json_extract(p.data, '$.synthetic') auto
+		FROM part p JOIN message m ON m.id=p.message_id WHERE p.session_id=? AND json_extract(p.data, '$.type') IN ('text','tool') ORDER BY m.time_created, m.id, p.time_created, p.id`, id)
 	for _, r := range rows {
+		if tool := r.str("tool"); tool != "" {
+			var part toolPart
+			if r.str("role") == "assistant" && json.Unmarshal([]byte(tool), &part) == nil {
+				s.call(part.Tool, part.State.Input)
+			}
+			continue
+		}
 		if r.num("auto") == 0 { // 自动附上的文件内容、提醒
 			s.say(r.str("role"), r.str("text"), 0)
 		}
@@ -557,7 +564,7 @@ func parseHermes(file string) (*parsed, error) {
 	if err != nil {
 		return nil, err
 	}
-	cols, err := columns(db, "messages", "role", "content", "timestamp", "display_kind", "_compressed_summary", "message_uid")
+	cols, err := columns(db, "messages", "role", "content", "timestamp", "display_kind", "_compressed_summary", "message_uid", "tool_calls")
 	if err != nil {
 		return nil, err
 	}
@@ -583,6 +590,9 @@ func parseHermes(file string) (*parsed, error) {
 		}
 	}
 	for _, m := range all {
+		if m.str("role") == "assistant" {
+			s.parts([]byte(m.str("tool_calls")), "openai")
+		}
 		text := strings.TrimSpace(m.str("content"))
 		if strings.HasPrefix(text, "[OUT-OF-BAND USER MESSAGE") { // agent 干活时插的话
 			_, text, _ = strings.Cut(text, "]\n")

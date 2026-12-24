@@ -107,6 +107,9 @@ func line(s *session, live map[string]running) string {
 
 // 每个词在正文里第一次出现的前后文
 func excerpts(s *session, q string, limit int) (out []string) {
+	if s.toolMatch != "" && limit > 0 {
+		out = append(out, s.toolMatch)
+	}
 	seen := map[string]bool{}
 	for _, side := range [][2]string{{"你", s.prompts}, {s.agent, s.replies}} {
 		for _, t := range strings.Fields(lower(q)) {

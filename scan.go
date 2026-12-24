@@ -291,6 +291,7 @@ func (j *job) prepare(info map[string]side) {
 	hidden := p.hidden || x.hidden || len(p.prompts) == 0 || p.id == ""
 	var cs []chunk
 	if !hidden {
+		s.calls = p.calls.String()
 		s.prompts, s.replies, s.turns, cs = strings.Join(p.prompts, "\n\n"), strings.Join(p.replies, "\n\n"), p.turns(), chunks(p)
 	}
 	var out bytes.Buffer

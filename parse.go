@@ -22,6 +22,7 @@ import (
 // 解析：只留真人输入和 agent 正文，丢掉注入的技能清单、系统提醒、工具输出
 
 type parsed struct {
+	calls                         strings.Builder
 	id, cwd, branch, title, named string
 	hidden, yolo                  bool
 	t                             int64 // 最后一条消息的毫秒时间戳
@@ -85,6 +86,9 @@ var readers = map[string]struct {
 		if d.IsMeta || (d.Origin != nil && d.Origin.Kind != "human") {
 			return "", nil, ""
 		}
+		if d.Type == "assistant" && s.id == d.SessionID {
+			s.parts(d.Message.Content, "claude")
+		}
 		if d.IsCompactSummary {
 			return "assistant", d.Message.Content, d.Timestamp
 		}
@@ -98,6 +102,9 @@ var readers = map[string]struct {
 			s.named = d.Name
 			s.hidden = s.hidden || strings.HasPrefix(s.named, "subagent-")
 		case "message":
+			if d.Message.Role == "assistant" {
+				s.parts(d.Message.Content, "pi")
+			}
 			return d.Message.Role, d.Message.Content, d.Timestamp
 		}
 		return "", nil, ""
@@ -128,8 +135,18 @@ var readers = map[string]struct {
 func parse(agent, file string) (*parsed, error) {
 	rd, s := readers[agent], &parsed{}
 	return s, eachLine(file, func(line []byte) {
+		if agent == "codex" && s.id != "" && len(line) < 128<<10 && bytes.Contains(line, []byte("function_call")) {
+			var c struct {
+				Type    string
+				Payload toolPart
+			}
+			if json.Unmarshal(line, &c) == nil && c.Type == "response_item" && c.Payload.Type == "function_call" {
+				s.call(c.Payload.Name, c.Payload.Arguments)
+				return
+			}
+		}
 		for _, w := range rd.wanted {
-			if bytes.Contains(line, []byte(w)) {
+			if bytes.Contains(line, []byte(w)) || bytes.Contains(line, []byte(`": "`)) {
 				s.add(line, rd.read)
 				break
 			}
