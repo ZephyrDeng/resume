@@ -152,12 +152,12 @@ func organize(args []string) error {
 		fmt.Fprintln(fs.Output(), `resume --rename [apply|watch] [--model haiku|pi:provider/model]   (default: preview)
 resume --rename watch [--interval 60]
   [--terminal rex|tmux|kitty|wezterm|ghostty|terminal|iterm2] [--take-over-tmux]
-  [--rename-only] [--labels=false] [--move=false] [--cleanup=false] [--verbose]
+  [--rename-only|--cleanup-only] [--labels=false] [--move=false] [--cleanup=false] [--verbose]
 resume --rename new [-c DIR] [--name SESSION] [--window TITLE] [-- COMMAND ...]`)
 	}
 	var name, window, cwd string
 	var interval int
-	var only, move, cleanup, rename, verbose, takeOver bool
+	var only, inspectEmpty, move, cleanup, rename, verbose, takeOver bool
 	terminal := fs.String("terminal", "rex", "terminal")
 	if mode == "new" {
 		fs.StringVar(&cwd, "c", ".", "directory")
@@ -166,6 +166,7 @@ resume --rename new [-c DIR] [--name SESSION] [--window TITLE] [-- COMMAND ...]`
 		fs.StringVar(&window, "window", "", "window")
 	} else {
 		fs.BoolVar(&takeOver, "take-over-tmux", false, "disable automatic-rename")
+		fs.BoolVar(&inspectEmpty, "cleanup-only", false, "inspect empty Rex sessions without renaming or moving")
 		fs.BoolVar(&only, "rename-only", false, "never transfer or clean")
 		fs.BoolVar(&rename, "labels", true, "rename sessions and windows")
 		fs.BoolVar(&move, "move", true, "move idle windows")
@@ -206,6 +207,12 @@ resume --rename new [-c DIR] [--name SESSION] [--window TITLE] [-- COMMAND ...]`
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	o := organizer{ctx: ctx, naming: n, mode: mode, model: model, known: map[string]rexSession{}, pending: make(chan suggestions, 1)}
+	if inspectEmpty {
+		if only || !cleanup || *terminal != "rex" {
+			return errors.New("--cleanup-only requires Rex and cannot be combined with --rename-only or --cleanup=false")
+		}
+		move, rename = false, false
+	}
 	if only && !rename || !rename && model != "" {
 		return errors.New("incompatible label options")
 	}

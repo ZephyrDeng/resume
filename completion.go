@@ -16,11 +16,12 @@ func completion(shell []string) error {
 	for _, a := range agents {
 		top += " agent:" + a.name + " -agent:" + a.name
 	}
-	options := "--terminal --rename-only --labels=false --move=false --cleanup=false --verbose --take-over-tmux --model"
+	options := "--terminal --rename-only --cleanup-only --labels=false --move=false --cleanup=false --verbose --take-over-tmux --model"
 	cases := [][2]string{
 		{"*--terminal", "rex tmux wezterm kitty ghostty iterm2 terminal"},
 		{"*--model", "haiku pi:"}, {"*--rename new*", "--cwd -c --name --window --"},
 		{"*--rename watch*", options + " --interval"}, {"*--rename apply*", options}, {"*--rename*", "apply watch new " + options},
+		{"*--saved save *", top[strings.Index(top, "agent:"):]}, {"*--saved edit *", top[strings.Index(top, "agent:"):]},
 		{"*--saved run*", "--json"}, {"*--saved*", "list save edit delete run"},
 		{"*--completion*", "bash zsh fish"}, {"*--images*", "--json --ocr --similar --session --describe --semantic --refresh"},
 		{"*--update*", "check rollback"}, {"*", top},

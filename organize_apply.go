@@ -73,6 +73,9 @@ func (o *organizer) round(ids []string, answers suggestions) (out error) {
 	o.log = report{verbose: o.log.verbose}
 	defer func() { o.log.summary(o.mode, out) }()
 	return o.locked(func() error {
+		if o.noMove && o.noRename && !o.noCleanup {
+			return o.inspectEmpty(ids)
+		}
 		for attempt := 0; ; {
 			sessions, err := o.inventory(ids)
 			if err != nil {
@@ -199,6 +202,46 @@ for id,revision in pairs(rex.args.sources) do
   else out[id]="detached blocks" end
 end
 return out`
+
+// A standalone cleanup audit must not depend on a project or a foreground
+// process (an empty session has neither). Always retain on this API.
+func (o *organizer) inspectEmpty(ids []string) error {
+	if ids == nil {
+		var err error
+		ids, err = o.list()
+		if err != nil {
+			return err
+		}
+	}
+	sessions, err := o.views(ids)
+	if err != nil {
+		return err
+	}
+	empty := map[string]int64{}
+	for _, s := range sessions {
+		o.known[s.ID] = s
+		if len(s.Windows) != 0 {
+			o.log.skip(s.ID, "retained: windows present")
+			continue
+		}
+		empty[s.ID] = s.Revision
+	}
+	if len(empty) == 0 {
+		return nil
+	}
+	var reasons map[string]string
+	if err := o.do(removeEmpty, map[string]any{"sources": empty}, &reasons); err != nil {
+		return err
+	}
+	for _, id := range slices.Sorted(maps.Keys(empty)) {
+		reason := reasons[id]
+		if reason == "" {
+			return fmt.Errorf("missing cleanup status for %s", id)
+		}
+		o.log.skip(id, "retained: "+reason)
+	}
+	return nil
+}
 
 func (o *organizer) apply(plan []change) error {
 	guards := map[string][]blockGuard{}

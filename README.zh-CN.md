@@ -183,7 +183,7 @@ resume --rename watch --model haiku   # 可选，异步补名
 
 `new` 输出完整会话 ID，在 Git 仓库外用 `--name` 指定会话名。
 
-**只改名** 时先用 `resume --rename --rename-only` 预览，再执行 `resume --rename apply --rename-only`，完全跳过迁移及清理。默认 Rex 会改名、把空闲来源的窗口迁到同一主仓的优先目标，并检查迁空的来源。可分别用 `--labels=false`、`--move=false`、`--cleanup=false` 关闭。迁移前核对版本、目标和各分屏的进程、目录及忙闲。既有进程的 `REX_SESSION` 不会改变。Rex 1.0.1 缺少带条件的原子删除，即便空会话也保留，明确报告原因。独立分屏始终保留。
+**只改名** 时先用 `resume --rename --rename-only` 预览，再执行 `resume --rename apply --rename-only`，完全跳过迁移及清理。默认 Rex 会改名、把空闲来源的窗口迁到同一主仓的优先目标，并检查迁空的来源。用 `resume --rename --cleanup-only --verbose` 单独检查现有空会话，不迁移或改名。可分别用 `--labels=false`、`--move=false`、`--cleanup=false` 关闭。迁移前核对版本、目标和各分屏的进程、目录及忙闲。既有进程的 `REX_SESSION` 不会改变。Rex 1.0.1 缺少带条件的原子删除，即便空会话也保留，明确报告原因。独立分屏始终保留。
 
 执行报告逐项列出原名、新名、迁移来源与目标。只把收到确认且独立读回一致的操作计入成功，部分成功或无法确认时会报错。零变更按原因汇总，`--verbose` 列出各 ID。保护用 `new` 显式命名和观察到的手动修改。首次见到的两个小写英文单词以短横线相连的名称仍可能被识别为 Rex 随机名，请先检查预览。
 

@@ -90,7 +90,7 @@ resume -o <id> [<id>…]           # 在新的终端窗口恢复；已经在跑�
 ## 终端改名
 
 - 只要改名时用 `resume --rename --rename-only` 预览，授权执行时用 `resume --rename apply --rename-only`。默认选择 Rex，其他终端加 `--terminal tmux|wezterm|kitty|ghostty|iterm2|terminal`。无法确认归属或手工标题时保留原状。不要自动开启终端权限。tmux 只有在用户同意关闭原生自动命名时才加 `--take-over-tmux`。
-- Rex 默认允许迁移空闲窗口并检查迁空的来源。可用 `--move=false`、`--labels=false`、`--cleanup=false` 单独关闭对应步骤。目前 Rex 不提供原子条件删除，会报告保留原因。仅按 `confirmed` 统计完成项，`unconfirmed` 需要核对，不可把重试预览当作变更历史。
+- Rex 默认允许迁移空闲窗口并检查迁空的来源。可用 `--move=false`、`--labels=false`、`--cleanup=false` 单独关闭对应步骤。用 `--cleanup-only --verbose` 单独检查已有空会话。目前 Rex 不提供原子条件删除，会报告保留原因。仅按 `confirmed` 统计完成项，`unconfirmed` 需要核对，不可把重试预览当作变更历史。
 
 ## 整理本机 Rex
 

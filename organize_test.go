@@ -461,3 +461,26 @@ func TestRenameOnlyIsolatedTransferAndCleanup(t *testing.T) {
 		t.Fatal(err, o.log)
 	}
 }
+
+func TestCleanupOnlyReadOnly(t *testing.T) {
+	a, b := "session:"+idA, "session:"+idB
+	o := organizer{known: map[string]rexSession{}}
+	o.rex = func(v any, args ...string) error {
+		var raw []byte
+		switch args[3] {
+		case readViews:
+			raw, _ = json.Marshal([]rexSession{{ID: a, Revision: 1, Label: "empty"}, {ID: b, Revision: 2, Label: "busy", Windows: []rexWindow{{ID: "window:" + idB, Label: "work"}}}})
+		case removeEmpty:
+			if strings.Contains(args[len(args)-1], b) {
+				t.Fatal("includes nonempty session")
+			}
+			raw, _ = json.Marshal(M{a: "detached blocks"})
+		default:
+			t.Fatal("unexpected mutation")
+		}
+		return json.Unmarshal(raw, v)
+	}
+	if e := o.inspectEmpty([]string{a, b}); e != nil || o.log.skipped != 2 || o.log.reasons["retained: detached blocks"] != 1 || o.log.cleaned != 0 {
+		t.Fatal(e, o.log)
+	}
+}
