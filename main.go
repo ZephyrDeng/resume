@@ -28,6 +28,8 @@ date:today  yesterday  week  month  <2d  >1w（单位 m h d w mo y）
 resume --json [关键词…]   前 20 条结果，输出 JSON 数组；没有结果是 []
 resume --show <id> [关键词…]  一个会话的目录、分支、恢复方式、命中原文、最近几句
 resume --rename [apply|new|watch]  重命名本机 Rex 会话和窗口，按项目归并（默认预览）
+resume --completion bash|zsh|fish
+resume --saved list|save|edit|delete|run [名称] [条件…|--json]
 resume --skill            打印内置的 agent skill（SKILL.md）
 
 输出被重定向时直接打印前 20 条；要搜以 - 开头的词，前面加 --`
@@ -45,6 +47,14 @@ func main() {
 func cli(args []string) error {
 	if len(args) > 0 && args[0] == "--rename" {
 		return organize(args[1:])
+	}
+	if len(args) > 0 {
+		switch args[0] {
+		case "--saved":
+			return saved(args[1:])
+		case "--completion":
+			return completion(args[1:])
+		}
 	}
 	cmd, words := "", []string{}
 	for i, a := range args {
