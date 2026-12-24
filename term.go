@@ -329,6 +329,10 @@ func (r *cells) to(col int) {
 
 // 写一段文字，把 words 里的词标出来
 func (r *cells) mark(style, hot, s string, words []string, max int) {
+	if len(words) == 0 && len(r.fuzzy) == 0 {
+		r.put(style, s, max)
+		return
+	}
 	end := r.at + max
 	for s != "" && r.at < end {
 		from, size := len(s), 0

@@ -82,15 +82,17 @@ func TestDenseLiteralPage(t *testing.T) {
 		b.add(s, 1, false, []chunk{{true, s.prompts}})
 	}
 	x, _ := fakeIndex(finished(b))
-	q := query{text: "login"}
-	full := x.search(q, 100)
-	small := x.search(q, 10)
-	if len(small) != 10 {
-		t.Fatal(len(small))
-	}
-	for i, s := range small {
-		if full[i].id != s.id {
-			t.Fatal(i, s.id, full[i].id)
+	for _, input := range []string{"login", "logi"} {
+		q := query{text: input}
+		full := x.searchMode(q, 100, false)
+		small := x.search(q, 10)
+		if len(small) != 10 {
+			t.Fatal(len(small))
+		}
+		for i, s := range small {
+			if full[i].id != s.id {
+				t.Fatal(i, s.id, full[i].id)
+			}
 		}
 	}
 }

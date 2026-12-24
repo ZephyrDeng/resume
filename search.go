@@ -614,7 +614,8 @@ func (x *index) searchMode(q query, limit int, explain bool) []*session {
 		// Archives and duplicate IDs still need the full merge.
 		dense := false
 		if len(terms) == 1 && len(q.rules) == 0 && archive == "" {
-			_, few, _ := x.lists(terms[0], false)
+			prefix := explain && len(terms[0]) >= 4 && asciiEnd.MatchString(terms[0])
+			_, few, _ := x.lists(terms[0], prefix)
 			dense = few >= max(3, limit)
 		}
 		if dense {
