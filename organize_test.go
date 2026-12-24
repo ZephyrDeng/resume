@@ -409,13 +409,118 @@ func TestRenameOnlyAndSkips(t *testing.T) {
 		}
 	}
 	o.explain(plan)
-	for _, r := range []string{"会话正在工作或等待输入", "名称已符合规则", "手动设置的窗口名", "手动设置的会话名", "项目未知、已排除或涉及多个项目"} {
+	for _, r := range []string{"名称已符合规则", "手动设置的窗口名", "手动设置的会话名", "项目未知、已排除或涉及多个项目"} {
 		if o.log.reasons[r] == 0 {
 			t.Fatal(r)
 		}
 	}
 	if strings.Contains(removeEmpty, "session.destroy") {
 		t.Fatal("non-atomic destroy")
+	}
+}
+
+func TestRenameBusyLabelsWithoutMoves(t *testing.T) {
+	repo := project{"repo", "demo"}
+	makeSession := func(id, window string, busy bool) rexSession {
+		return rexSession{ID: id, Label: "soft-bird", repo: repo, busy: busy,
+			Windows: []rexWindow{{ID: window, Label: "shell", hint: hint{name: "Login flow", origin: "codex"}}}}
+	}
+	busy := makeSession("session:"+idA, "window:"+idA, true)
+	otherBusy := makeSession("session:"+idB, "window:"+idB, true)
+	idle := makeSession("session:"+idC, "window:"+idC, false)
+	for _, noMove := range []bool{true, false} {
+		o := organizer{state: map[string]string{}, noMove: noMove}
+		plan := o.plan([]rexSession{busy, otherBusy, idle})
+		for _, c := range plan[:2] {
+			if !c.eligible || c.dest != "" || c.name != "demo" || c.windows[0].Label != "Login flow" {
+				t.Fatalf("busy labels should change without transfers: %+v", c)
+			}
+		}
+		if !noMove && plan[2].dest != busy.ID {
+			t.Fatalf("idle transfer unexpectedly blocked: %+v", plan[2])
+		}
+	}
+}
+
+func TestRenameMixedProjectEvidence(t *testing.T) {
+	const idD = "dddddddd-4444-4444-8444-444444444444"
+	fakeSystem(t,
+		fake{proc: p(41, 1, "tty", "codex"), args: []string{"codex", "resume", idA}},
+		fake{proc: p(42, 1, "tty", "pi"), args: []string{"pi"}},
+		fake{proc: p(43, 1, "tty", "bash"), args: []string{"bash"}},
+	)
+	put(t, "a/.git/HEAD", "ref: refs/heads/main")
+	put(t, "b/.git/HEAD", "ref: refs/heads/main")
+	put(t, ".codex/session_index.jsonl", jsonl(M{"id": idA, "thread_name": "Login flow"}))
+	win := func(wid, bid, label string) M {
+		return M{"window_id": wid, "label": label, "focused_block_id": bid,
+			"layers": []M{{"blocks": []M{{"block_id": bid, "host_id": "host"}}}}}
+	}
+	sid, other := "session:"+idA, "session:"+idB
+	view := []M{
+		{"session_id": sid, "revision": 1, "label": "soft-bird", "windows": []M{
+			win("window:"+idA, "block:"+idA, "shell"),
+			win("window:"+idB, "block:"+idB, "shell"),
+			win("window:"+idC, "block:"+idC, "shell"),
+		}},
+		{"session_id": other, "revision": 1, "label": "a", "windows": []M{win("window:"+idD, "block:"+idD, "Pinned task")}},
+	}
+	o := organizer{ctx: t.Context(), state: map[string]string{}}
+	o.rex = func(v any, args ...string) error {
+		var result any
+		switch args[3] {
+		case readViews:
+			result = view
+		case readBlocks:
+			var input struct{ Blocks []blockQuery }
+			if err := json.Unmarshal([]byte(args[len(args)-1]), &input); err != nil {
+				return err
+			}
+			var info []blockInfo
+			for _, q := range input.Blocks {
+				p := blockInfo{OK: true}
+				switch q.BID {
+				case "block:" + idA, "block:" + idD:
+					p.Foreground.PID, p.Foreground.Cwd = 41, home+"/a"
+				case "block:" + idB:
+					p.Foreground.PID, p.Foreground.Cwd, p.Busy = 42, home+"/b", true
+				default:
+					p.Foreground.PID, p.Foreground.Cwd = 43, home
+				}
+				info = append(info, p)
+			}
+			result = info
+		default:
+			return errors.New("unexpected Rex request")
+		}
+		raw, _ := json.Marshal(result)
+		return json.Unmarshal(raw, v)
+	}
+	sessions, err := o.evidence([]string{sid, other}, map[string]project{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessions[0].Windows[1].hint = hint{name: "Build API", origin: "pi"}
+	plan := o.plan(sessions)
+	c := plan[0]
+	if !c.busy || c.repo.name != "" || !c.eligible || c.name != c.Label || c.dest != "" ||
+		c.windows[0].Label != "Login flow" || c.windows[0].origin != "codex" ||
+		c.windows[1].Label != "Build API" || c.windows[2].Label != "shell" || plan[1].dest != "" {
+		t.Fatalf("mixed projects should only rename valid project windows: %+v", plan)
+	}
+	if err := os.Remove(home + "/.codex/session_index.jsonl"); err != nil {
+		t.Fatal(err)
+	}
+	withoutIndex := organizer{ctx: t.Context(), state: map[string]string{}, rex: o.rex}
+	withoutTitles, err := withoutIndex.evidence([]string{sid, other}, map[string]project{})
+	if err != nil || withoutIndex.plan(withoutTitles)[0].windows[0].Label != "shell" {
+		t.Fatalf("unindexed Codex window must not get a generic title: %v", err)
+	}
+	unknown := sessions[0]
+	unknown.Windows = unknown.Windows[2:]
+	unknown.repo = project{}
+	if skipped := o.plan([]rexSession{unknown})[0]; skipped.eligible || skipped.changed() || skipped.reason != "项目未知、已排除或涉及多个项目" {
+		t.Fatalf("unknown project should remain skipped: %+v", skipped)
 	}
 }
 
