@@ -33,6 +33,7 @@ type rexSession struct {
 	Windows  []rexWindow
 	repo     project
 	busy     bool
+	guards   []blockGuard
 }
 
 func rexCmd(ctx context.Context, args ...string) *exec.Cmd {
@@ -187,6 +188,11 @@ type blockInfo struct {
 	Busy, OK bool
 	Terminal string
 }
+type blockGuard struct {
+	BID, Host, Cwd string
+	PID            int
+	Busy           bool
+}
 type probe struct {
 	blockQuery
 	blockInfo
@@ -320,6 +326,7 @@ func (o *organizer) evidence(ids []string, projects map[string]project) ([]rexSe
 			s.repo = p.repo
 		}
 		s.busy = s.busy || p.Busy
+		s.guards = append(s.guards, blockGuard{p.BID, p.Host, cwd, p.Foreground.PID, p.Busy})
 		if p.blockQuery.Title {
 			candidates = append(candidates, p)
 		}
@@ -453,10 +460,24 @@ func (o *organizer) plan(sessions []rexSession) []change {
 			}
 		}
 		for _, c := range group {
-			if c != target && !c.busy {
+			if c != target && !c.busy && !o.noMove {
 				c.dest = target.ID
 			} else if c.busy {
-				c.reason += " (busy)"
+				c.reason = "busy session"
+				c.eligible = false
+				c.windows = slices.Clone(c.Windows)
+				c.name = c.Label
+			}
+		}
+	}
+	if o.noRename {
+		for i := range out {
+			c := &out[i]
+			c.name = c.Label
+			c.windows = slices.Clone(c.Windows)
+			if c.dest == "" {
+				c.eligible = false
+				c.reason = "labels disabled"
 			}
 		}
 	}

@@ -332,7 +332,11 @@ func TestOrganizeCleanup(t *testing.T) {
 					if scenario == "cleanup error" {
 						return errors.New("block check failed")
 					}
-					return reply(M{source.ID: scenario == "clean"})
+					reason := ""
+					if scenario == "detached" {
+						reason = "detached blocks"
+					}
+					return reply(M{source.ID: reason})
 				}
 				return errors.New("unexpected call")
 			}
@@ -344,5 +348,73 @@ func TestOrganizeCleanup(t *testing.T) {
 				t.Fatalf("source retained: %v", ok)
 			}
 		})
+	}
+}
+
+func TestRenameLedger(t *testing.T) {
+	sid, wid := "session:"+idA, "window:"+idB
+	s := rexSession{ID: sid, Revision: 1, Label: "shell", repo: project{"repo", "demo"}, Windows: []rexWindow{{ID: wid, Label: "shell", hint: hint{name: "task"}}}}
+	for _, mode := range []string{"partial", "timeout", "mismatch", "ok"} {
+		t.Run(mode, func(t *testing.T) {
+			o := organizer{state: map[string]string{}, known: map[string]rexSession{}, noMove: true, noCleanup: true}
+			after := false
+			o.rex = func(v any, args ...string) error {
+				switch args[3] {
+				case readViews:
+					a := s
+					a.Windows = slices.Clone(s.Windows)
+					if after {
+						a.Label = "demo"
+						if mode != "partial" && mode != "mismatch" {
+							a.Windows[0].Label = "task"
+						}
+					}
+					b, _ := json.Marshal([]rexSession{a})
+					return json.Unmarshal(b, v)
+				case writeProject:
+					after = true
+					if mode == "timeout" {
+						return context.DeadlineExceeded
+					}
+					if mode == "partial" {
+						return json.Unmarshal([]byte(`{"done":1,"failed":"busy"}`), v)
+					}
+					return json.Unmarshal([]byte(`{"done":2}`), v)
+				}
+				return errors.New("unexpected cleanup")
+			}
+			err := o.apply(o.plan([]rexSession{s}))
+			if (err == nil) != (mode == "ok") || o.log.renamed != map[string]int{"partial": 1, "ok": 2, "mismatch": 1}[mode] || o.log.unknown != map[string]int{"timeout": 2, "mismatch": 1}[mode] {
+				t.Fatalf("%v %+v", err, o.log)
+			}
+			if mode != "ok" && o.state[wid] != "" {
+				t.Fatal("unconfirmed label tracked")
+			}
+		})
+	}
+}
+
+func TestRenameOnlyAndSkips(t *testing.T) {
+	o := organizer{noMove: true, noCleanup: true, state: map[string]string{}}
+	var ss []rexSession
+	for i, label := range []string{"demo", "demo", "demo", "Pinned task", "demo"} {
+		ss = append(ss, rexSession{ID: id(i), Label: label, repo: project{"p", "demo"}, Windows: []rexWindow{{Label: "Pinned"}}})
+	}
+	ss[2].busy = true
+	ss[4].repo = project{}
+	plan := o.plan(ss)
+	for _, c := range plan {
+		if c.changed() {
+			t.Fatal("unexpected change", c)
+		}
+	}
+	o.explain(plan)
+	for _, r := range []string{"busy session", "already normalized", "manual window label", "manual session label", "unknown, excluded or mixed project"} {
+		if o.log.reasons[r] == 0 {
+			t.Fatal(r)
+		}
+	}
+	if strings.Contains(removeEmpty, "session.destroy") {
+		t.Fatal("non-atomic destroy")
 	}
 }
