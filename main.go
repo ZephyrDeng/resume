@@ -28,6 +28,7 @@ date:today  yesterday  week  month  <2d  >1w（单位 m h d w mo y）
 resume --json [关键词…]   前 20 条结果，输出 JSON 数组；没有结果是 []
 resume --show <id> [关键词…]  一个会话的目录、分支、恢复方式、命中原文、最近几句
 resume --rename [apply|new|watch]  重命名本机 Rex 会话和窗口，按项目归并（默认预览）
+resume --images [--json] [--ocr] [--describe] [--semantic] [--similar FILE] [关键词…]
 resume --update [check|rollback]  更新独立安装或检查版本、回滚
 resume --completion bash|zsh|fish
 resume --saved list|save|edit|delete|run [名称] [条件…|--json]
@@ -51,6 +52,8 @@ func cli(args []string) error {
 	}
 	if len(args) > 0 {
 		switch args[0] {
+		case "--images":
+			return imageCommand(args[1:])
 		case "--update":
 			return update(args[1:])
 		case "--saved":
