@@ -508,6 +508,15 @@ func TestRenameMixedProjectEvidence(t *testing.T) {
 		c.windows[1].Label != "Build API" || c.windows[2].Label != "shell" || plan[1].dest != "" {
 		t.Fatalf("mixed projects should only rename valid project windows: %+v", plan)
 	}
+	sessions[0].Windows[1].hint.request = "build task details"
+	sessions[0].Windows[2].hint = hint{request: "unknown project task"}
+	o.Conflict = []string{"Build"}
+	conflicted := o.plan(sessions)
+	if conflicted[0].windows[0].Label != "Login flow" || conflicted[0].windows[1].Label != "shell" ||
+		conflicted[0].windows[1].request != "" || conflicted[0].windows[2].request != "" || len(o.batch(conflicted)) != 0 {
+		t.Fatalf("blocked windows must not be renamed by the model: %+v", conflicted)
+	}
+	o.Conflict = nil
 	if err := os.Remove(home + "/.codex/session_index.jsonl"); err != nil {
 		t.Fatal(err)
 	}

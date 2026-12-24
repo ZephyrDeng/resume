@@ -462,6 +462,7 @@ func (o *organizer) plan(sessions []rexSession) []change {
 		c.eligible = true
 		for j, w := range s.Windows {
 			if s.repo.name == "" && (w.repo.name == "" || w.origin == "fallback" || conflict(w, w.repo)) {
+				c.windows[j].request = ""
 				continue
 			}
 			if w.request != "" && o.state["model:"+w.ID] == digest(w.ID+w.request) {
