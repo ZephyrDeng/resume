@@ -6,6 +6,7 @@ import (
 	"maps"
 
 	"slices"
+	"strings"
 )
 
 func (o *organizer) inventory(ids []string) ([]rexSession, error) {
@@ -33,7 +34,7 @@ func (o *organizer) inventory(ids []string) ([]rexSession, error) {
 			}
 		}
 		for k := range o.state {
-			if !alive[k] {
+			if !alive[k] && (strings.HasPrefix(k, "model:") || strings.HasPrefix(k, "session:") || strings.HasPrefix(k, "window:")) {
 				delete(o.state, k)
 			}
 		}

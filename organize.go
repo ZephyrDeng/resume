@@ -151,18 +151,21 @@ func organize(args []string) error {
 	fs.Usage = func() {
 		fmt.Fprintln(fs.Output(), `resume --rename [apply|watch] [--model haiku|pi:provider/model]   (default: preview)
 resume --rename watch [--interval 60]
+  [--terminal rex|tmux|kitty|wezterm|ghostty|terminal|iterm2] [--take-over-tmux]
   [--rename-only] [--labels=false] [--move=false] [--cleanup=false] [--verbose]
 resume --rename new [-c DIR] [--name SESSION] [--window TITLE] [-- COMMAND ...]`)
 	}
 	var name, window, cwd string
 	var interval int
-	var only, move, cleanup, rename, verbose bool
+	var only, move, cleanup, rename, verbose, takeOver bool
+	terminal := fs.String("terminal", "rex", "terminal")
 	if mode == "new" {
 		fs.StringVar(&cwd, "c", ".", "directory")
 		fs.StringVar(&cwd, "cwd", ".", "directory")
 		fs.StringVar(&name, "name", "", "session")
 		fs.StringVar(&window, "window", "", "window")
 	} else {
+		fs.BoolVar(&takeOver, "take-over-tmux", false, "disable automatic-rename")
 		fs.BoolVar(&only, "rename-only", false, "never transfer or clean")
 		fs.BoolVar(&rename, "labels", true, "rename sessions and windows")
 		fs.BoolVar(&move, "move", true, "move idle windows")
@@ -208,6 +211,12 @@ resume --rename new [-c DIR] [--name SESSION] [--window TITLE] [-- COMMAND ...]`
 	}
 	o.noMove, o.noCleanup, o.noRename = only || !move, only || !cleanup, !rename
 	o.log.verbose = verbose
+	if *terminal != "rex" {
+		if mode == "new" || model != "" || !rename {
+			return errors.New("new, models and move-only are Rex-specific")
+		}
+		return o.terminalLoop(*terminal, takeOver, interval)
+	}
 	o.rex = localRex(ctx)
 	switch mode {
 	case "watch":
