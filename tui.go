@@ -60,7 +60,7 @@ type ui struct {
 	marked  map[string]*session
 	scroll  int // 预览往下滚了几行
 
-	light    bool
+	theme
 	progress string
 	note     string
 	stop     context.CancelFunc // 取消等待中的重排
@@ -87,7 +87,7 @@ func pick(x *index, q string) error {
 	if err != nil {
 		return err
 	}
-	u := &ui{scr: scr, post: make(chan func(), 64), input: []rune(q), cur: len([]rune(q)), limit: 200,
+	u := &ui{theme: terminalTheme(), scr: scr, post: make(chan func(), 64), input: []rune(q), cur: len([]rune(q)), limit: 200,
 		marked: map[string]*session{}, notes: map[string]string{}, present: map[string]bool{}, stop: func() {}}
 	err = u.run(x)
 	u.stop()
@@ -598,7 +598,18 @@ func (u *ui) draw() {
 	} else if u.sel >= u.top+lh {
 		u.top = u.sel - lh + 1
 	}
-	terms := slices.DeleteFunc(strings.Fields(lower(u.query().text)), func(t string) bool { return len(t) < 2 })
+	q := u.query()
+	terms := strings.Fields(lower(q.text + " " + strings.Join(q.toolTerms, " ")))
+	for _, word := range strings.Fields(string(u.input)) {
+		key, list, ok := strings.Cut(word, ":")
+		if ok && (key == "branch" || key == "dir") {
+			for _, val := range strings.Split(list, ",") {
+				if val != "" && !strings.HasPrefix(val, "!") {
+					terms = append(terms, lower(val))
+				}
+			}
+		}
+	}
 	lines := make([]string, 0, h)
 	lines = append(lines, u.tabs(w), u.prompt(w), u.chips(w))
 	var side []string
@@ -606,7 +617,7 @@ func (u *ui) draw() {
 		side = u.preview(w-lw-3, h-above-1, terms)
 	}
 	for i := range lh {
-		r := &cells{}
+		r := u.cell()
 		if n := u.top + i; n < u.rows() {
 			u.targets = append(u.targets, target{0, lw, above + i, func() {
 				twice := n == u.sel && time.Since(u.clicked) < 400*time.Millisecond
@@ -634,7 +645,7 @@ func (u *ui) draw() {
 		lines = append(lines, r.String())
 	}
 	if rest := h - above - 1 - lh; !u.wide() && rest > 1 {
-		r := &cells{}
+		r := u.cell()
 		r.put(dim, strings.Repeat("─", w), w)
 		lines = append(append(lines, r.String()), u.preview(w-2, rest-1, terms)...)
 	}
@@ -646,7 +657,7 @@ func (u *ui) draw() {
 }
 
 func (u *ui) tabs(w int) string {
-	r := &cells{}
+	r := u.cell()
 	total := 0
 	for _, n := range u.counts {
 		total += n
@@ -684,7 +695,7 @@ func (u *ui) tabs(w int) string {
 }
 
 func (u *ui) prompt(w int) string {
-	r := &cells{}
+	r := u.cell()
 	r.put("1;"+accent, "❯ ", 2)
 	if len(u.input) == 0 {
 		r.put(dim, "关键词，或 agent:claude  dir:目录  date:<7d", w-2)
@@ -704,7 +715,7 @@ func (u *ui) prompt(w int) string {
 }
 
 func (u *ui) chips(w int) string {
-	r, now := &cells{}, u.agent()
+	r, now := u.cell(), u.agent()
 	chip := func(name, label, color string) {
 		if r.at+width(label)+1 >= w {
 			return
@@ -719,7 +730,7 @@ func (u *ui) chips(w int) string {
 	chip("", "全部", dim)
 	for _, a := range agents {
 		if n := u.counts[a.name]; n > 0 {
-			chip(a.name, fmt.Sprintf("%s %d", a.name, n), fmt.Sprintf("38;5;%d", a.color))
+			chip(a.name, fmt.Sprintf("%s %d", u.badge(a.name), n), u.agentStyle(a.name))
 		}
 	}
 	return r.String()
@@ -739,22 +750,21 @@ func (u *ui) rowStyle(r *cells, selected bool) {
 		if r.bg = ";48;5;237"; u.light {
 			r.bg = ";48;5;254"
 		}
+		if u.mono {
+			r.bg = ""
+		}
 		r.put(accent, "▌", 1)
 	} else {
 		r.put("", " ", 1)
 	}
 }
 
-func agentStyle(name string) string {
-	if a := agentOf(name); a != nil {
-		return fmt.Sprintf("38;5;%d", a.color)
-	}
-	return dim
-}
-
 // 状态 标题 agent 工作树或目录 时间
 func (u *ui) sessionRow(r *cells, s *session, selected bool, w int, terms []string) {
 	u.rowStyle(r, selected)
+	for _, p := range s.near {
+		r.fuzzy = append(r.fuzzy, p.word)
+	}
 	_, running := u.live[s.id]
 	switch {
 	case u.marked[s.id] != nil:
@@ -768,12 +778,12 @@ func (u *ui) sessionRow(r *cells, s *session, selected bool, w int, terms []stri
 	default:
 		r.put("", "  ", 2)
 	}
-	where, name := 26, 9
+	where, name := 24, 12
 	switch {
 	case w < 60:
-		where, name = 0, 7
+		where, name = 0, 12
 	case w < 90:
-		where, name = 20, 7
+		where, name = 16, 12
 	}
 	const ago = 10
 	title := w - r.at - name - where - ago - 1
@@ -791,7 +801,7 @@ func (u *ui) sessionRow(r *cells, s *session, selected bool, w int, terms []stri
 	if s.agent == "shell" {
 		r.put(dim, "工作树", name-1)
 	} else {
-		r.put(agentStyle(s.agent), strings.Replace(s.agent, "copilot-vscode", "vscode", 1), name-1)
+		r.put(u.agentStyle(s.agent), strings.Replace(u.badge(s.agent), "copilot-vscode", "vscode", 1), name-1)
 	}
 	if r.to(w - where - ago - 1); where > 0 {
 		u.where(r, s.cwd, where-1, terms)
@@ -879,7 +889,7 @@ func since(ms int64) string {
 }
 
 func (u *ui) help(w int) string {
-	r := &cells{}
+	r := u.cell()
 	keys := [][2]string{{"回车", "恢复"}}
 	if u.view == 1 {
 		keys[0][1] = "看里面的会话"
@@ -910,10 +920,11 @@ func (u *ui) preview(w, h int, terms []string) []string {
 	if u.sel >= u.rows() || w < 20 || h < 1 {
 		return nil
 	}
-	var out []string
+	var out, fuzzy []string
 	add := func(style, s string, limit int) {
 		for _, l := range wrap(s, w, limit) {
 			r := u.side()
+			r.fuzzy = fuzzy
 			r.mark(style, hot, l, terms, w)
 			out = append(out, r.String())
 		}
@@ -921,6 +932,7 @@ func (u *ui) preview(w, h int, terms []string) []string {
 	field := func(name, value, style string) {
 		for i, l := range wrap(value, w-6, 4) {
 			r := u.side()
+			r.fuzzy = fuzzy
 			if i == 0 {
 				r.put(dim, name, 6)
 			}
@@ -956,19 +968,29 @@ func (u *ui) preview(w, h int, terms []string) []string {
 			r := u.side()
 			r.put(dim, since(s.t), 11)
 			r.to(11)
-			r.put(agentStyle(s.agent), s.agent, 8)
-			r.to(20)
-			r.mark("", hot, s.title, terms, w-20)
+			r.put(u.agentStyle(s.agent), u.badge(s.agent), 11)
+			r.to(23)
+			r.mark("", hot, s.title, terms, w-23)
 			out = append(out, r.String())
 		}
 		return u.window(out, h)
 	}
 	s := u.found[u.sel]
+	matches := s.corrections()
+	for _, m := range matches {
+		fuzzy = append(fuzzy, lower(m.word))
+	}
 	add("1", s.title, 3)
+	for _, m := range matches {
+		field("近似", m.typed+" → "+m.word, fuzzyStyle)
+	}
+	if note := s.semanticNote(); note != "" {
+		field("语义", note, semanticStyle)
+	}
 	if s.agent == "shell" {
 		field("类型", "工作树，还没有会话。回车在里面打开 shell", green)
 	} else {
-		field("会话", s.agent+"  "+s.id, "")
+		field("会话", u.badge(s.agent)+"  "+s.id, u.agentStyle(s.agent))
 	}
 	field("目录", first(s.cwd, "未记录"), "")
 	field("分支", first(s.branch, "未记录"), "")
@@ -981,7 +1003,7 @@ func (u *ui) preview(w, h int, terms []string) []string {
 		}
 		field("状态", note, style)
 	}
-	if hits := excerpts(s, strings.Join(terms, " "), 4); len(hits) > 0 {
+	if hits := excerpts(s, strings.Join(slices.Concat(terms, fuzzy), " "), 4); len(hits) > 0 {
 		rule("命中")
 		for _, e := range hits {
 			add("", e, 4)
@@ -990,7 +1012,7 @@ func (u *ui) preview(w, h int, terms []string) []string {
 	if len(s.turns) > 0 {
 		rule("最近的对话")
 		for _, t := range s.lastTurns(12) {
-			name, style, limit := s.agent, agentStyle(s.agent), 12
+			name, style, limit := u.badge(s.agent), u.agentStyle(s.agent), 12
 			if t.mine {
 				name, style, limit = "你", accent, 6
 			}
@@ -1010,7 +1032,7 @@ func (u *ui) preview(w, h int, terms []string) []string {
 
 // 预览里的一行
 func (u *ui) side() *cells {
-	r := &cells{}
+	r := u.cell()
 	if u.wide() {
 		r.off = u.listWidth() + 2
 	}

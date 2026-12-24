@@ -48,8 +48,27 @@ func rerank(ctx context.Context, q string, list []*session) error {
 			"first": cut(redact(s.prompts, 0, step(s.prompts, 0, 400)), 140), "hit": bestPassage(s.prompts+"\n"+s.replies, slices.Collect(tokens(strings.ToLower(q)))),
 		}
 	}
-	body, err := json.Marshal(obj{"model": jevModel, "state": obj{"query": redact(q, 0, len(q))}, "questions": obj{"pick": obj{
-		"type": "choice", "instructions": obj{"context": jevContext, "question": jevQuestion}, "criteria": criteria}}})
+	questions := obj{"pick": obj{"type": "choice", "instructions": obj{"context": jevContext, "question": jevQuestion}, "criteria": criteria}}
+	// Choice returns a key. Offer only verbatim spans already present in the
+	// redacted candidates. This optional question can cost additional tokens.
+	spans := map[string]string{}
+	if os.Getenv("RESUME_JEV_EVIDENCE") == "1" {
+		spans["none"] = "No passage is related"
+		for i, s := range top {
+			id := fmt.Sprintf("s%d", i)
+			sent := criteria[id].(obj)
+			for _, field := range []string{"hit", "first", "title"} {
+				if quote := verifiedQuote(s, sent, cut(sent[field].(string), 110)); quote != "" {
+					spans[id+"_"+field] = quote
+					break
+				}
+			}
+		}
+		if len(spans) > 1 {
+			questions["support"] = obj{"type": "choice", "instructions": "Which passage directly supports the remembered query? Choose none if uncertain.", "criteria": spans}
+		}
+	}
+	body, err := json.Marshal(obj{"model": jevModel, "state": obj{"query": redact(q, 0, len(q))}, "questions": questions})
 	if err != nil {
 		return err
 	}
@@ -59,7 +78,10 @@ func rerank(ctx context.Context, q string, list []*session) error {
 	}
 	var out struct {
 		Answers struct {
-			Pick struct{ Probabilities map[string]float64 }
+			Support struct{ Choice string }
+			Pick    struct {
+				Probabilities map[string]float64
+			}
 		}
 		Error struct{ Message string }
 	}
@@ -68,7 +90,22 @@ func rerank(ctx context.Context, q string, list []*session) error {
 	}
 	p := map[*session]float64{}
 	for i, s := range top {
-		p[s] = out.Answers.Pick.Probabilities[fmt.Sprintf("s%d", i)]
+		id := fmt.Sprintf("s%d", i)
+		probability, ok := out.Answers.Pick.Probabilities[id]
+		if !ok {
+			continue
+		}
+		if probability < 0 || probability > 1 {
+			return errors.New("invalid Jev probability")
+		}
+		copy := *s
+		copy.probability = &probability
+		copy.evidence = ""
+		if k := out.Answers.Support.Choice; strings.HasPrefix(k, id+"_") {
+			copy.evidence = verifiedQuote(s, criteria[id].(obj), spans[k])
+		}
+		top[i] = &copy
+		p[&copy] = probability
 	}
 	sort.SliceStable(top, func(i, j int) bool { return p[top[i]] > p[top[j]] })
 	return nil
@@ -97,6 +134,9 @@ func post(ctx context.Context, url, key string, body []byte) (answer []byte, cod
 		return nil, "", err
 	}
 	at := bytes.LastIndexByte(out, '\n')
+	if at < 0 {
+		return nil, "", errors.New("missing HTTP status")
+	}
 	return out[:at], string(out[at+1:]), nil
 }
 

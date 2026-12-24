@@ -1,0 +1,83 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"strings"
+)
+
+// Original typographic mnemonics; no vendor marks or private-use glyphs.
+type badge struct {
+	glyph, plain string
+	light        int
+}
+
+var badges = map[string]badge{
+	"claude": {"✳", "*C", 130}, "codex": {"◇", "<>", 23}, "pi": {"π", "pi", 55}, "agy": {"△", "/\\", 25},
+	"cursor": {"↗", "->", 238}, "grok": {"∕", "/G", 60}, "copilot": {"◎", "()", 54}, "copilot-vscode": {"⋈", "><", 24},
+	"opencode": {"□", "[]", 58}, "crush": {"♥", "<3", 90}, "kimi": {"K", "K!", 25}, "hermes": {"H", "H=", 94}, "vibe": {"≋", "~~", 124}, "fx": {"ƒ", "fx", 59},
+}
+
+type theme struct{ light, mono, ascii bool }
+
+func terminalTheme() theme {
+	term := os.Getenv("TERM")
+	_, plain := os.LookupEnv("NO_COLOR")
+	low := !strings.Contains(term, "256") && os.Getenv("COLORTERM") == "" && !strings.Contains(term, "direct")
+	return theme{mono: plain || low, ascii: os.Getenv("RESUME_ASCII") == "1" || term == "dumb" || os.Getenv("LANG") == "C"}
+}
+func (t theme) badge(name string) string {
+	b, ok := badges[name]
+	if !ok {
+		return name
+	}
+	if t.ascii {
+		return b.plain + " " + name
+	}
+	return b.glyph + " " + name
+}
+func (t theme) agentStyle(name string) string {
+	if a := agentOf(name); a != nil {
+		color := int(a.color)
+		if t.light {
+			color = badges[name].light
+		}
+		return fmt.Sprintf("38;5;%d", color)
+	}
+	return dim
+}
+
+const (
+	fuzzyStyle    = "4;38;5;81"
+	semanticStyle = "3;38;5;176"
+)
+
+func (t theme) style(style string) string {
+	if t.mono {
+		if style == hot {
+			return "1;4"
+		}
+		plain, _, _ := strings.Cut(style, "38;5;")
+		return strings.TrimSuffix(plain, ";")
+	}
+	if t.light {
+		switch style {
+		case hot:
+			return "1;4;38;5;130"
+		case semanticStyle:
+			return "3;38;5;90"
+		case fuzzyStyle:
+			return "4;38;5;25"
+		case green:
+			return "38;5;22"
+		case red:
+			return "38;5;124"
+		case dim:
+			return "38;5;240"
+		case accent:
+			return "38;5;25"
+		}
+	}
+	return style
+}
+func (u *ui) cell() *cells { return &cells{theme: u.theme} }

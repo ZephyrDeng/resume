@@ -318,6 +318,9 @@ var asciiEnd = regexp.MustCompile(`^\w{2,}$`)
 
 // 第二路：允许只命中部分词，按最相关的那一段打分（BM25），越罕见的词分量越重
 func (x *index) relevant(q string, ok [][]bool, limit int) []hit {
+	return x.relevantWith(q, ok, limit, nil)
+}
+func (x *index) relevantWith(q string, ok [][]bool, limit int, hints *[]spelling) []hit {
 	words := slices.Collect(tokens(unaccent(strings.ToLower(q))))
 	if len(words) == 0 {
 		return nil
@@ -340,6 +343,7 @@ func (x *index) relevant(q string, ok [][]bool, limit int) []hit {
 		}
 	}
 	parts := make([][][]float32, min(4, len(words))) // 词分成几份同时算，最后加起来
+	alternatives := make([][]spelling, len(parts))
 	parallel(len(parts), func(part int) {
 		scores, weights := make([][]float32, len(x.segs)), make([][]uint16, len(x.segs))
 		for i, s := range x.segs {
@@ -394,10 +398,25 @@ func (x *index) relevant(q string, ok [][]bool, limit int) []hit {
 				if near := x.similar(w, last, many); near != nil {
 					few, many = x.count(near)
 					add(near, few, many, .5)
+					if hints != nil && few*2 < total {
+						for j, l := range near {
+							for _, t := range l {
+								pair := spelling{w, text(x.segs[j].word(t))}
+								if len(alternatives[part]) < 16 && !slices.Contains(alternatives[part], pair) {
+									alternatives[part] = append(alternatives[part], pair)
+								}
+							}
+						}
+					}
 				}
 			}
 		}
 	})
+	if hints != nil {
+		for _, list := range alternatives {
+			*hints = append(*hints, list...)
+		}
+	}
 	scores := parts[0]
 	for _, more := range parts[1:] {
 		for i := range scores {
@@ -575,12 +594,13 @@ func distance(a string, b []byte, limit int, prefix bool) int {
 func (x *index) search(q query, limit int) []*session {
 	ok, terms := x.allowed(q), strings.Fields(lower(q.text))
 	var merged []hit
+	var near []spelling
 	if len(terms) == 0 {
 		merged = recent(x, ok, limit+limit/4)
 	} else {
 		var a, b []hit
 		both := make(chan struct{})
-		go func() { b = x.relevant(q.text, ok, limit); close(both) }()
+		go func() { b = x.relevantWith(q.text, ok, limit, &near); close(both) }()
 		a = x.exact(terms, ok, limit)
 		<-both
 		top := len(a)
@@ -606,6 +626,7 @@ func (x *index) search(q query, limit int) []*session {
 			continue
 		}
 		seen[s.id] = true
+		s.near = near
 		if len(q.toolTerms) > 0 {
 			s.toolMatch = toolHit(s, q.toolTerms)
 		}
