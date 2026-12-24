@@ -180,7 +180,8 @@ func Test正在调用的会话(t *testing.T) {
 func Test_procfs(t *testing.T) {
 	root := t.TempDir()
 	write(t, root+"/stat", "cpu 1 2\nbtime 1767355200\n", noon)
-	write(t, root+"/42/stat", "42 (a) b (c) S 7 42 42 34821 42 4194304 1 2 3 4 5 6 7 8 20 0 1 0 12345 999 1\n", noon)
+	const stat = "42 (a) b (c) S 7 42 42 %d 42 4194304 1 2 3 4 5 6 7 8 20 0 1 0 12345 999 1\n"
+	write(t, root+"/42/stat", fmt.Sprintf(stat, 34821), noon)
 	write(t, root+"/42/cmdline", "node\x00/x y\x00\x00", noon)
 	os.Mkdir(root+"/42/fd", 0o700)
 	os.Symlink("/w", root+"/42/cwd")
@@ -193,6 +194,12 @@ func Test_procfs(t *testing.T) {
 	}
 	if !slices.Equal(sys.args(42), []string{"node", "/x y", ""}) || sys.cwd(42) != "/w" || !slices.Equal(sys.files(42), []string{"/w/f"}) {
 		t.Error(sys.args(42), sys.cwd(42), sys.files(42))
+	}
+	for minor, tty := range map[int]string{63: "/dev/tty63", 64: "/dev/ttyS0", 255: "/dev/ttyS191"} {
+		write(t, root+"/42/stat", fmt.Sprintf(stat, 4<<8|minor), noon)
+		if got := sys.all()[0].tty; got != tty {
+			t.Errorf("4:%d 得到 %s，应为 %s", minor, got, tty)
+		}
 	}
 }
 

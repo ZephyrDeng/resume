@@ -44,10 +44,14 @@ func procfs(root string) processes {
 				p := proc{pid: pid, name: st[open+1 : end]}
 				p.ppid, _ = strconv.Atoi(f[2])
 				dev, _ := strconv.Atoi(f[5])
-				if major := dev >> 8 & 0xfff; major >= 136 && major < 144 {
-					p.tty = fmt.Sprintf("/dev/pts/%d", (major-136)<<20|dev>>12&0xfff00|dev&0xff)
-				} else if major == 4 {
-					p.tty = fmt.Sprintf("/dev/tty%d", dev&0xff)
+				major, minor := dev>>8&0xfff, dev>>12&0xfff00|dev&0xff
+				switch {
+				case major >= 136 && major < 144:
+					p.tty = fmt.Sprintf("/dev/pts/%d", (major-136)<<20|minor)
+				case major == 4 && minor < 64:
+					p.tty = fmt.Sprintf("/dev/tty%d", minor)
+				case major == 4 && minor <= 255:
+					p.tty = fmt.Sprintf("/dev/ttyS%d", minor-64)
 				}
 				ticks, _ := strconv.ParseInt(f[20], 10, 64) // 每秒 100 下，Linux 对外一直是这个数
 				p.started = time.UnixMilli(boot*1000 + ticks*10)
