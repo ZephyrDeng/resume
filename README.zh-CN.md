@@ -13,7 +13,7 @@ resume 结账页 白屏      # 匹配标题、路径、分支和对话正文
 
 - 单个二进制，没有后台服务，不用装别的，支持 macOS 和 Linux。
 - 快：在 1.9 万个会话里搜一次不到 40 ms，刚产生的会话也算在内。见 [Benchmark](#benchmark)。
-- 全部在本机完成。只有打开 [Jev 重排](#可选jev-重排) 才会向外发送内容。
+- 搜索和整理默认在本机完成。启用 [Jev 重排](#可选jev-重排) 或[模型命名](#整理本机-rex-窗口)可能把文本发给服务商。
 - 记错或拼错个别词也能找到，支持中文、日文和韩文。
 
 ## 安装
@@ -110,6 +110,38 @@ Claude Code 和 Codex 会在会话文件里记分支，pi 和 agy 不记，所�
   "Stop": [{ "type": "command", "command": "resume --hook", "timeout": 5 }]
 }
 ```
+
+## 整理本机 Rex 窗口
+
+`resume --rename` 默认预览会话和窗口的新名称及按项目归并的方案。`apply` 执行一次，`watch` 启动时立即执行，之后持续整理。需要已运行的本机 Rex server，CLI 需支持 `rex do` 和 JSON 事件。搜索、恢复和 hook 独立运行。
+
+```bash
+resume --rename                       # 预览全部本机会话
+resume --rename apply                 # 执行一次并读回核对
+resume --rename new -c "$PWD" --window "登录修复" -- codex
+resume --rename watch --interval 60   # 前台监听，Ctrl+C 停止
+resume --rename watch --model haiku   # 可选，异步补名
+```
+
+`new` 输出完整会话 ID，在 Git 仓库外用 `--name` 指定会话名。
+
+先看预览。两个小写英文单词用短横线连接的会话名可能被当成随机名。工具会保护 `new` 时明确指定的名称和观察到的手动修改。工作树按 Git 主仓路径分组，跨项目或归属不明的会话保持原状。仅迁移空闲会话的窗口，优先迁入忙碌、窗口较多的同项目会话。已运行进程的 `REX_SESSION` 保留旧值。本轮迁空的源会话经核对无窗口和独立分屏后才会删除。Rex 的检查和删除分两步进行，请避免在清理期间向源会话添加窗口。
+
+优先复用原生会话名和终端标题，缺少标题时用关键词、项目名或 agent 名。只有显式加 `--model haiku` 或 `--model pi:提供方/模型ID` 才会推理，预览也可能产生费用。每批向所选 CLI 发送最多 12 条已核对的 8–180 字单行请求，筛查可能遗漏敏感信息。单次命令等待一批结果，超时 20 秒。监听时先执行本地整理，模型返回后重新核对窗口、标签和请求。执行时把标签及请求摘要写入 `~/.local/state/rex-rename/labels.json`，预览不保存结果。
+
+可选配置 `~/.config/resume/organize.json` 只在整理时读取。
+
+```json
+{
+  "language": "native",
+  "aliases": {"example-api": "Example", "example-web": "Example"},
+  "exclude": ["shared"],
+  "conflict": ["Example"],
+  "keywords": [{"pattern": "code review", "label": "Code review"}]
+}
+```
+
+`native` 沿用原生标题语言和仓库原名，`zh` 使用中文标签，`en` 要求模型用英文。给同一父目录下的仓库配置相同别名可将其归为一个项目，键为小写仓库名或规范化绝对路径。共享目录可按名称或绝对路径排除。窗口标签含其他项目的冲突词时保留整个会话。关键词按配置顺序匹配，使用忽略大小写的 Go 正则表达式。
 
 ## 怎么排序
 

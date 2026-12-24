@@ -1,0 +1,348 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+const requestFixture = "昨天的订单为什么没有同步到 ERP"
+const titleFixture = "订单同步异常排查"
+
+func TestOrganizeTitles(t *testing.T) {
+	emptyHome(t)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	check := func(name, request, wantName, wantRequest string) {
+		t.Helper()
+		if name != wantName || request != wantRequest {
+			t.Fatalf("got %q / %q, want %q / %q", name, request, wantName, wantRequest)
+		}
+	}
+	meta := M{"pid": 123, "cwd": "/work", "sessionId": idA, "name": titleFixture}
+	put(t, ".claude/sessions/123.json", jsonl(meta))
+	process := p(123, 1, "tty", "claude")
+	name, request := claudeTitle(process, "/work")
+	check(name, request, titleFixture, "")
+	name, request = claudeTitle(process, "/wrong")
+	check(name, request, "", "")
+	process.started = time.Now().Add(time.Hour)
+	name, request = claudeTitle(process, "/work")
+	check(name, request, "", "")
+	process.started = noon
+	delete(meta, "name")
+	put(t, ".claude/sessions/123.json", jsonl(meta))
+	meta["message"] = M{"role": "user", "content": requestFixture}
+	file := ".claude/projects/-work/" + idA + ".jsonl"
+	put(t, file, jsonl(meta))
+	name, request = claudeTitle(process, "/work")
+	check(name, request, "", requestFixture)
+	put(t, file, jsonl(meta, M{"type": "ai-title", "sessionId": idA, "aiTitle": "summary"}, M{"type": "custom-title", "sessionId": idA, "customTitle": titleFixture}))
+	name, request = claudeTitle(process, "/work")
+	check(name, request, titleFixture, requestFixture)
+
+	pi := ".pi/agent/sessions/--work--/test_" + idA + ".jsonl"
+	put(t, pi, jsonl(M{"type": "session", "id": idA, "cwd": "/work"}, M{"type": "message", "message": meta["message"]}, M{"type": "session_info", "name": titleFixture}))
+	name, request = transcriptTitle(home+"/"+pi, "pi", idA, "/work")
+	check(name, request, titleFixture, requestFixture)
+	name, request = transcriptTitle(home+"/"+pi, "pi", idB, "/work")
+	check(name, request, "", "")
+	trusted := false
+	o := organizer{rex: func(v any, args ...string) error {
+		return json.Unmarshal([]byte(jsonl(M{"records": []M{{"program": "pi", "trusted": trusted, "chosen": true, "command": []string{"pi", "--session", idA}}}})), v)
+	}}
+	if o.piRecord(&probe{}) != "" {
+		t.Fatal("untrusted Pi record")
+	}
+	trusted = true
+	if o.piRecord(&probe{}) != idA {
+		t.Fatal("trusted Pi record")
+	}
+
+	putDB(t, ".gemini/antigravity-cli/conversation_summaries.db", `CREATE TABLE conversation_summaries(conversation_id, title, workspace_uris, nesting_depth);
+ INSERT INTO conversation_summaries VALUES(?, ?, '["file:///work"]', 0)`, idA, titleFixture)
+	if agyTitle(idA, "/work") != titleFixture || agyTitle(idA, "/other") != "" {
+		t.Fatal("wrong workspace")
+	}
+	putDB(t, ".codex/state_5.sqlite", "CREATE TABLE threads(id, cwd, name, archived)")
+	putDB(t, ".codex/thread_history_1.sqlite", "CREATE TABLE thread_items(thread_id,item_type,rollout_ordinal,item_json)")
+	for _, id := range []string{idA, idB} {
+		putDB(t, ".codex/state_5.sqlite", "INSERT INTO threads VALUES (?, '/work', ?, 0)", id, titleFixture)
+		putDB(t, ".codex/thread_history_1.sqlite", "INSERT INTO thread_items VALUES (?, 'userMessage', 1, ?)", id, jsonl(M{"content": []M{{"type": "text", "text": requestFixture}}}))
+	}
+	put(t, ".codex/thread-writer-locks/"+idA+".lock", "")
+	name, request = codexTitle("", "/work", []string{requestFixture}, codexNames)
+	check(name, request, titleFixture, requestFixture)
+	name, request = codexTitle("", "/work", []string{"unrelated"}, codexNames)
+	check(name, request, "", "")
+	put(t, ".codex/thread-writer-locks/"+idB+".lock", "")
+	name, request = codexTitle("", "/work", []string{requestFixture}, codexNames)
+	check(name, request, "", "")
+	put(t, ".codex/session_index.jsonl", jsonl(M{"id": idA, "thread_name": "Login flow"}))
+	name, request = codexTitle(idA, "/work", nil, codexNames)
+	check(name, request, "Login flow", "")
+}
+
+func TestOrganizeModel(t *testing.T) {
+	for _, bad := range []string{"密码是请不要发送", "这里是 token 不能发送", "日志 https://example.com", "text\nnew line", "sk-abcdefghi", "12345678", strings.Repeat("字", 181)} {
+		if safeRequest(bad) != "" {
+			t.Errorf("unsafe %q", bad)
+		}
+	}
+	if safeRequest(requestFixture) != requestFixture {
+		t.Fatal("safe request dropped")
+	}
+	dir := t.TempDir()
+	t.Setenv("PATH", dir+":/bin:/usr/bin")
+	t.Setenv("OUT", dir)
+	for _, model := range []string{"haiku", "pi:local/small"} {
+		bin, flag := "claude", "--no-session-persistence"
+		if model != "haiku" {
+			bin, flag = "pi", "--no-extensions"
+		}
+		script := `#!/bin/sh
+echo "$@" > "$OUT/args"
+cat > "$OUT/input"
+echo '{"0":"订单同步异常排查"}'
+`
+		if err := os.WriteFile(dir+"/"+bin, []byte(script), 0700); err != nil {
+			t.Fatal(err)
+		}
+		o := organizer{ctx: t.Context(), model: model, state: map[string]string{}}
+		w := rexWindow{ID: "w", Focus: "b", Label: "shell", hint: hint{"Pi task", "fallback", requestFixture}}
+		s := rexSession{ID: "s", Label: "p", repo: project{"p", "p"}, Windows: []rexWindow{w}}
+		plan := o.plan([]rexSession{s})
+		if len(o.batch(slices.Repeat(plan, 20))) != 12 {
+			t.Fatal("batch size")
+		}
+		answers := o.generate(o.batch(plan))
+		args, _ := os.ReadFile(dir + "/args")
+		var in map[string]string
+		if !strings.Contains(string(args), flag) || strings.Contains(string(args), requestFixture) || readJSON(dir+"/input", &in) != nil || in["0"] != requestFixture {
+			t.Fatalf("%s %v", args, in)
+		}
+		for _, changed := range []rexWindow{{ID: "w", Label: "manual", hint: w.hint}, {ID: "w", Label: "shell", Focus: "b", hint: hint{request: "a new request"}}, {ID: "w", Label: "shell", Focus: "other", hint: w.hint}} {
+			stale := s
+			stale.Windows = []rexWindow{changed}
+			next := o.plan([]rexSession{stale})
+			o.useAnswers(next, answers)
+			if next[0].windows[0].Label == titleFixture {
+				t.Fatal("stale result")
+			}
+		}
+		o.useAnswers(plan, answers)
+		o.remember(plan)
+		if plan[0].windows[0].Label != titleFixture || len(o.batch(plan)) != 0 {
+			t.Fatal("missing or repeated suggestion")
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		o.ctx = ctx
+		if o.generate(suggestions{{text: requestFixture}})[0].text != "" {
+			t.Fatal("canceled request")
+		}
+	}
+}
+
+func TestOrganizeProjects(t *testing.T) {
+	emptyHome(t)
+	n := naming{Language: "zh", Aliases: map[string]string{"a": "Example", "b": "Example"}, Exclude: []string{"shared"}}
+	for _, d := range []string{"a", "b", "shared", "other/a"} {
+		put(t, d+"/.git/HEAD", "ref: refs/heads/main")
+	}
+	put(t, "linked/.git", "gitdir: "+home+"/a/.git/worktrees/topic\n")
+	put(t, "linked/src/main.go", "")
+	if err := os.Symlink(home+"/linked/src", home+"/alias"); err != nil {
+		t.Fatal(err)
+	}
+	a := n.project(home + "/a")
+	if a.name != "Example 项目" || n.project(home+"/alias") != a || n.project(home+"/b") != a || n.project(home+"/other/a") == a || n.project(home+"/shared").name != "" {
+		t.Fatal("project mismatch")
+	}
+	o := organizer{state: map[string]string{}, naming: n}
+	o.Conflict = []string{"Other"}
+	var list []rexSession
+	for i, label := range []string{"soft-bird", "soft-bird", "independent-task-name", "soft-bird", "soft-bird", "soft-bird"} {
+		list = append(list, rexSession{ID: id(i), Label: label, repo: a, Windows: []rexWindow{{ID: "w" + id(i), Label: "shell"}}})
+	}
+	list[1].busy = true
+	list[3].repo = project{}
+	list[4].Windows[0].Label = "Other task"
+	o.state[list[4].Windows[0].ID] = "manual"
+	list[5].busy = true
+	plan := o.plan(list)
+	if plan[0].dest != list[1].ID || plan[1].dest != "" || plan[2].changed() || plan[3].changed() || plan[4].changed() || plan[5].dest != "" {
+		t.Fatal("unsafe grouping")
+	}
+	o.state[list[0].ID] = digest("old")
+	o.observe(list[0])
+	if o.eligible(list[0]) {
+		t.Fatal("manual label overwritten")
+	}
+}
+
+func TestOrganizeEvents(t *testing.T) {
+	sid := "session:" + idA
+	s := rexSession{ID: sid, Revision: 5, Windows: []rexWindow{{ID: "window:" + idB}}}
+	known := map[string]rexSession{sid: s}
+	var e rexEvent
+	e.Type = "session_event"
+	e.Payload.ID = sid
+	inner := &e.Payload.Event
+	changed := map[string]bool{}
+	for i := range 1000 {
+		if i%2 == 0 {
+			inner.Type = "window_created"
+			inner.Payload.ID = s.Windows[0].ID
+		} else {
+			inner.Type = "session_view_changed"
+			inner.Payload.Revision = 5
+		}
+		if id := e.target(known); id != "" {
+			t.Fatal("self event")
+		}
+		inner.Type = "session_view_changed"
+		inner.Payload.Revision = 6
+		changed[e.target(known)] = true
+	}
+	if len(changed) != 1 || !changed[sid] {
+		t.Fatal("event backlog")
+	}
+}
+
+func TestOrganizeRex(t *testing.T) {
+	fakeSystem(t, fake{proc: p(42, 1, "tty", "bash"), args: []string{"bash"}})
+	put(t, "demo/.git/HEAD", "ref: refs/heads/main")
+	sid, wid, bid := "session:"+idA, "window:"+idB, "block:"+idC
+	rev, views, writes := 1, 0, 0
+	label := "soft-bird"
+	window := "shell"
+	o := organizer{ctx: t.Context(), mode: "apply", known: map[string]rexSession{}}
+	o.rex = func(v any, args ...string) error {
+		reply := func(x any) error {
+			raw, err := json.Marshal(x)
+			if err != nil {
+				return err
+			}
+			return json.Unmarshal(raw, v)
+		}
+		if args[0] == "ls" {
+			return reply(M{"sessions": []M{{"session_id": sid}}})
+		}
+		if args[0] != "do" {
+			return errors.New("unexpected call")
+		}
+		switch args[3] {
+		case readViews:
+			views++
+			if views == 2 {
+				rev++
+				window = "bash"
+			} // 人工改为另一个默认名
+			return reply([]M{{"session_id": sid, "revision": rev, "label": label, "windows": []M{{"window_id": wid, "label": window, "focused_block_id": bid, "layers": []M{{"blocks": []M{{"block_id": bid}}}}}}}})
+		case readBlocks:
+			return reply([]M{{"OK": true, "Foreground": M{"PID": 42, "Cwd": home + "/demo"}}})
+		case writeProject:
+			var req struct{ Ops []operation }
+			if json.Unmarshal([]byte(args[len(args)-1]), &req) != nil || len(req.Ops) != 1 || req.Ops[0].Label != "demo" || req.Ops[0].WID != "" {
+				return fmt.Errorf("unsafe operation %+v", req)
+			}
+			writes++
+			label = "demo"
+			rev++
+			return reply(M{"done": 1})
+		}
+		return errors.New("unexpected script")
+	}
+	for range 2 {
+		if err := o.round(nil, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if writes != 1 || views != 6 || o.state[wid] != "manual" {
+		t.Fatalf("writes=%d views=%d state=%v", writes, views, o.state)
+	}
+	if exists(filepath.Join(home, ".cache", "resume")) {
+		t.Fatal("opened index")
+	}
+}
+
+func TestOrganizeIsolatedCLI(t *testing.T) {
+	w := newWorld(t)
+	w.write(w.home+"/.config/resume/organize.json", "bad config")
+	w.match(w.run("--rename").stderr, "invalid organize.json")
+	w.match(w.run("--rename", "--help").stderr, "resume --rename watch")
+	w.match(w.run("--organize").stderr, "不认识的选项 --organize")
+	w.equal(w.run("--json", "--", "--rename").code, 0)
+	w.equal(w.run("--json", "订单").code, 0)
+	w.equal(w.run("--hook").code, 0)
+	w.pick("", until+"画架构图", "\x1b")
+	w.equal(w.rexLog(), "")
+	w.equal(exists(w.home+"/.local/state/rex-rename"), false)
+}
+
+func TestOrganizeCleanup(t *testing.T) {
+	target := rexSession{ID: "session:" + idA, Label: "demo", Revision: 1, repo: project{"demo", "demo"}, Windows: []rexWindow{{ID: "window:" + idA, Label: "Pinned"}}}
+	source := rexSession{ID: "session:" + idB, Label: "soft-bird", Revision: 1, repo: target.repo, Windows: []rexWindow{{ID: "window:" + idB, Label: "Task"}}}
+	for _, scenario := range []string{"detached", "wrong owner", "write error", "cleanup error", "clean"} {
+		t.Run(scenario, func(t *testing.T) {
+			o := organizer{known: map[string]rexSession{}, state: map[string]string{}}
+			moved, cleanup := false, false
+			o.rex = func(v any, args ...string) error {
+				reply := func(x any) error {
+					data, err := json.Marshal(x)
+					if err != nil {
+						return err
+					}
+					return json.Unmarshal(data, v)
+				}
+				if args[0] == "ls" {
+					if scenario == "detached" {
+						return reply(M{"sessions": []rexSession{target, source}})
+					}
+					return reply(M{"sessions": []rexSession{target}})
+				}
+				switch args[3] {
+				case readViews:
+					a, b := target, source
+					if moved {
+						b.Windows = nil
+						if scenario != "wrong owner" {
+							a.Windows = append(slices.Clone(a.Windows), source.Windows...)
+						}
+					}
+					return reply([]rexSession{a, b})
+				case writeProject:
+					if moved {
+						return errors.New("repeated move")
+					}
+					if scenario == "write error" {
+						return reply(M{"done": 0, "failed": "busy"})
+					}
+					moved = true
+					return reply(M{"done": 1})
+				case removeEmpty:
+					cleanup = true
+					if scenario == "cleanup error" {
+						return errors.New("block check failed")
+					}
+					return reply(M{source.ID: scenario == "clean"})
+				}
+				return errors.New("unexpected call")
+			}
+			err := o.apply(o.plan([]rexSession{target, source}))
+			if (err == nil) != (scenario == "clean" || scenario == "detached") || cleanup != (scenario != "wrong owner" && scenario != "write error") {
+				t.Fatalf("cleanup=%v error=%v", cleanup, err)
+			}
+			if _, ok := o.known[source.ID]; scenario == "detached" && !ok || scenario == "clean" && ok {
+				t.Fatalf("source retained: %v", ok)
+			}
+		})
+	}
+}

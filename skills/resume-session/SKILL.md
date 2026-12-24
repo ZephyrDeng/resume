@@ -1,6 +1,6 @@
 ---
 name: resume-session
-description: 用 resume CLI 找回本机过去的 Claude Code / Codex / pi / Antigravity（agy）/ Cursor / Copilot 等 14 种编程 agent 的会话，说明当时做了什么，或在原来的工作树里重新打开。用户说「找一下之前那个会话」「上次做 X 的 session」「恢复那个 worktree」「接着之前的聊」，或需要从历史对话里查当时的结论时使用。Find, read or reopen past coding-agent sessions on this machine.
+description: 用 resume CLI 找回本机过去的 Claude Code / Codex / pi / Antigravity（agy）/ Cursor / Copilot 等 14 种编程 agent 的会话，说明当时做了什么，或在原来的工作树里重新打开。用户说「找一下之前那个会话」「上次做 X 的 session」「恢复那个 worktree」「接着之前的聊」，或需要从历史对话里查当时的结论时使用。也用于预览、执行或持续监听本机 Rex 窗口命名与项目归并，以及创建具名窗口。Find or reopen local coding sessions and organize local Rex windows.
 ---
 
 # resume-session
@@ -11,7 +11,7 @@ description: 用 resume CLI 找回本机过去的 Claude Code / Codex / pi / Ant
 mkdir -p ~/.local/bin && curl -fsSL "https://github.com/ZephyrDeng/resume/releases/latest/download/resume_$(uname -s)_$(uname -m).tar.gz" | tar -xz -C ~/.local/bin resume
 ```
 
-始终带 `--json`、`--show` 或 `-o`。只写 `resume 关键词` 在终端里会打开等人按键的选择器，你会卡住。
+搜索和恢复时带 `--json`、`--show` 或 `-o`。只写 `resume 关键词` 在终端里会打开等人按键的选择器，你会卡住。
 
 ## 1. 找
 
@@ -65,6 +65,13 @@ resume -o <id> [<id>…]           # 在新的终端窗口恢复；已经在跑�
 它会改动本机：目录已删时执行 `git worktree add` 重建，归档的会话会拷回原位置。所以只在用户要求打开时运行。
 
 支持 Rex、tmux、Ghostty、iTerm2、Terminal、WezTerm、kitty。在别的终端里它会报错并且什么都不改，这时让用户自己在终端运行 `resume <id>`，回车恢复。不要在你的 shell 里直接启动 `claude --resume` 之类的命令，它们需要交互终端。
+
+## 整理本机 Rex
+
+- 用户要求盘点时运行 `resume --rename`，按会话列出拟用名、窗口去向和保留原因。范围是本机全部会话。提醒用户，两段小写英文短横线名称可能被当作随机名。
+- 用户授权全量整理且预览符合范围时运行 `resume --rename apply`。报告读回结果和跳过项，发生迁移时说明已运行进程的 `REX_SESSION` 保留旧值。出错后重新预览核对已完成项。
+- 创建时用 `resume --rename new -c "$PWD" --window "任务名" -- codex`，按用户要求替换或省略启动命令。非 Git 目录加 `--name "会话名"`。返回完整会话 ID。
+- 只在用户要求持续整理时运行 `resume --rename watch --interval 60`，前台监听，Ctrl+C 停止。只在用户明确要求模型时加 `--model haiku` 或 `--model pi:提供方/模型ID`。即使预览也可能把筛查后的短请求发给服务商并产生费用。
 
 ## 注意
 

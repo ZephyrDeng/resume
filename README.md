@@ -13,7 +13,7 @@ In a terminal this opens a picker: Enter resumes the session right there. Agents
 
 - One binary, no services, nothing else to install. macOS and Linux.
 - Fast: a search over 19,000 sessions takes under 40 ms, new sessions included. See the [benchmark](#benchmark).
-- Everything runs locally by default. Only [Jev reranking](#optional-jev-reranking) sends text to a provider.
+- Search and organization run locally by default. [Jev reranking](#optional-jev-reranking) and [model naming](#organize-local-rex-windows) can send text to a provider.
 - Forgiving: a wrong or misspelled word does not hide the session. Chinese, Japanese and Korean are supported.
 - Search and recovery messages are currently in Chinese.
 
@@ -111,6 +111,38 @@ Claude Code and Codex store the branch in their session files. pi and agy do not
   "Stop": [{ "type": "command", "command": "resume --hook", "timeout": 5 }]
 }
 ```
+
+## Organize local Rex windows
+
+`resume --rename` previews proposed names and window moves by project. Use `apply` to make the changes once or `watch` to apply them at startup and as sessions change. It requires a running local Rex server with a CLI that supports `rex do` and JSON events. Search, recovery and hooks work independently.
+
+```bash
+resume --rename                         # preview all local sessions
+resume --rename apply                   # apply once and verify the result
+resume --rename new -c "$PWD" --window "Login fix" -- codex
+resume --rename watch --interval 60     # foreground, Ctrl+C to stop
+resume --rename watch --model haiku     # optional asynchronous naming
+```
+
+`new` prints the full session ID. Use `--name` outside Git.
+
+Review the preview first. Two lowercase words joined by a hyphen can look like a generated session name. Explicit names from `new` and observed manual edits are protected. The organizer groups checkouts by their main repository and skips mixed or uncertain sessions. It moves idle sessions’ windows to the busiest or largest session in the project. Running programs keep their old `REX_SESSION`. Only sources emptied by this run are removed after checking for windows and detached blocks. Rex cannot combine that check and deletion atomically, so avoid opening windows in a source during cleanup.
+
+Native agent and terminal titles take priority. Local keywords and project or agent names fill gaps. Only `--model haiku` or `--model pi:provider/model` enables inference. Even a preview with this option can incur charges. The selected CLI receives up to 12 verified, screened requests of 8–180 characters per batch. Screening can miss sensitive information. One-shot commands wait up to 20 seconds for one batch. Watch applies local changes first and checks each result against the current window and request. Applied runs track label and request hashes in `~/.local/state/rex-rename/labels.json`. A preview does not save results.
+
+Optional `~/.config/resume/organize.json` settings apply only to the organizer.
+
+```json
+{
+  "language": "native",
+  "aliases": {"example-api": "Example", "example-web": "Example"},
+  "exclude": ["shared"],
+  "conflict": ["Example"],
+  "keywords": [{"pattern": "code review", "label": "Code review"}]
+}
+```
+
+`native` keeps the title language and repository name. `zh` uses Chinese labels and `en` requests English model titles. Give sibling repositories the same alias to group them. Keys are lowercase repository names or canonical paths. Exclude shared directory names or absolute paths. A conflicting project term in a window label keeps the session separate. Keyword patterns are case-insensitive Go regular expressions, tried in order.
 
 ## Ranking
 
