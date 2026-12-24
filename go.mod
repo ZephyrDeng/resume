@@ -4,6 +4,8 @@ go 1.26.5
 
 require (
 	github.com/klauspost/compress v1.21.0
+	github.com/rivo/uniseg v0.4.7
+	golang.org/x/image v0.30.0
 	golang.org/x/sys v0.49.0
 	golang.org/x/term v0.34.0
 	golang.org/x/text v0.28.0

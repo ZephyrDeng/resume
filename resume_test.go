@@ -178,7 +178,7 @@ func newWorld(t *testing.T) *world {
 	}
 	w := &world{T: t, home: home, repo: home + "/code/app", trees: home + "/code/.rex-worktrees/app/proj"}
 	archive := home + "/archive"
-	w.env = []string{"RESUME_CLI=1", "HOME=" + home, "RESUME_ARCHIVE=" + archive, "REX_BLOCK=block:me", "PATH=" + fakes + ":" + os.Getenv("PATH"),
+	w.env = []string{"RESUME_CLI=1", "CODEX_HOME=", "CLAUDE_CONFIG_DIR=", "RESUME_AUTO_UPDATE=", "RESUME_SUGGEST=", "HOME=" + home, "RESUME_ARCHIVE=" + archive, "REX_BLOCK=block:me", "PATH=" + fakes + ":" + os.Getenv("PATH"),
 		"RESUME_JEV_URL=", "RESUME_JEV_KEY=", "RESUME_JEV_MODEL=", "RESUME_JEV_DELAY="} // 测试不得用到开发者自己的配置
 	os.MkdirAll(w.repo, 0o755)
 	w.git(w.repo, "init", "-q", "-b", "main")

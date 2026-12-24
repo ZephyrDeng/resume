@@ -20,15 +20,22 @@ const usage = `resume [关键词…]          找会话；匹配标题、路径�
 resume -o <id>…           在新窗口恢复，id 可只写前几位
 
 关键词里可以写筛选条件：
-agent:claude,codex  -agent:pi      dir:backend,!test
+agent:claude,codex  -agent:pi      dir:backend,!test  branch:feat,!wip
+tool:bash   type:tool git status
 date:today  yesterday  week  month  <2d  >1w（单位 m h d w mo y）
 
 给 agent 和脚本用，不会打开选择器：
 resume --json [关键词…]   前 20 条结果，输出 JSON 数组；没有结果是 []
 resume --show <id> [关键词…]  一个会话的目录、分支、恢复方式、命中原文、最近几句
-resume --rename [apply|new|watch]  重命名本机 Rex 会话和窗口，按项目归并（默认预览）
+resume --rename [apply|new|watch]  默认预览 Rex，apply --rename-only 只改名，--terminal 指定终端
+resume --rename --help    终端、迁移、清理检查及 tmux 接管选项
+resume --images [--session ID] [--refresh] [--json] [--ocr] [--describe] [--semantic] [--similar FILE] [关键词…]
+resume --update [check|rollback]  更新独立安装或检查版本、回滚
+resume --completion bash|zsh|fish
+resume --saved list|save|edit|delete|run [名称] [条件…|--json]
 resume --skill            打印内置的 agent skill（SKILL.md）
 
+选择器中 Ctrl-Y 开启联想，↑↓ 选择，Tab 接受，Esc 取消。普通 Tab 多选。
 输出被重定向时直接打印前 20 条；要搜以 - 开头的词，前面加 --`
 
 //go:embed skills/resume-session/SKILL.md
@@ -45,13 +52,25 @@ func cli(args []string) error {
 	if len(args) > 0 && args[0] == "--rename" {
 		return organize(args[1:])
 	}
+	if len(args) > 0 {
+		switch args[0] {
+		case "--images":
+			return imageCommand(args[1:])
+		case "--update":
+			return update(args[1:])
+		case "--saved":
+			return saved(args[1:])
+		case "--completion":
+			return completion(args[1:])
+		}
+	}
 	cmd, words := "", []string{}
 	for i, a := range args {
 		if a == "--" {
 			words = append(words, args[i+1:]...)
 			break
 		}
-		if !strings.HasPrefix(a, "-") || strings.HasPrefix(a, "-agent:") || strings.HasPrefix(a, "-dir:") || strings.HasPrefix(a, "-date:") {
+		if !strings.HasPrefix(a, "-") || strings.HasPrefix(a, "-agent:") || strings.HasPrefix(a, "-dir:") || strings.HasPrefix(a, "-branch:") || strings.HasPrefix(a, "-type:") || strings.HasPrefix(a, "-tool:") || strings.HasPrefix(a, "-date:") {
 			words = append(words, a)
 			continue
 		}
@@ -87,6 +106,7 @@ func cli(args []string) error {
 			return errors.New("缺少会话 id")
 		}
 	}
+	backgroundUpdate()
 	x, err := openIndex()
 	if err != nil {
 		return err
@@ -107,7 +127,7 @@ func cli(args []string) error {
 		go func() { noted <- c.note() }()
 		r.x = x.withIdle(c)
 		if cmd == "" || cmd == "--json" {
-			r.found = r.x.search(parseQuery(q, time.Now()), jevCandidates)
+			r.found = r.x.searchMode(parseQuery(q, time.Now()), jevCandidates, false)
 		}
 		r.err = <-noted
 		return
@@ -130,7 +150,7 @@ func cli(args []string) error {
 	case "-o":
 		return openAll(r.x, words, live, true)
 	case "--show":
-		text, err := show(r.x, words[0], parseQuery(strings.Join(words[1:], " "), time.Now()).text, live)
+		text, err := show(r.x, words[0], strings.Join(words[1:], " "), live)
 		if err == nil {
 			fmt.Println(text)
 		}
@@ -204,7 +224,7 @@ func list(found []*session, q string, live map[string]running, asJSON bool) erro
 		for _, t := range strings.Fields(lower(q)) {
 			shown = shown && strings.Contains(head, t)
 		}
-		if shown {
+		if shown && s.toolMatch == "" {
 			continue
 		}
 		for _, e := range excerpts(s, q, 2) {

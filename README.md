@@ -12,7 +12,7 @@ resume checkout flaky test  # matches titles, paths, branches and the conversati
 In a terminal this opens a picker: Enter resumes the session right there. Agents and scripts use `--json` and never see the picker.
 
 - One binary, no services, nothing else to install. macOS and Linux.
-- Fast: a search over 19,000 sessions takes under 40 ms, new sessions included. See the [benchmark](#benchmark).
+- [Paired benchmarks](docs/validation.md) cover 19,195 sessions, including process startup and checking for new sessions.
 - Search and organization run locally by default. [Jev reranking](#optional-jev-reranking) and [model naming](#organize-local-rex-windows) can send text to a provider.
 - Forgiving: a wrong or misspelled word does not hide the session. Chinese, Japanese and Korean are supported.
 - Search and recovery messages are currently in Chinese.
@@ -20,10 +20,28 @@ In a terminal this opens a picker: Enter resumes the session right there. Agents
 ## Install
 
 ```bash
-mkdir -p ~/.local/bin && curl -fsSL "https://github.com/ZephyrDeng/resume/releases/latest/download/resume_$(uname -s)_$(uname -m).tar.gz" | tar -xz -C ~/.local/bin resume
+(
+  set -eu
+  tmp=$(mktemp -d)
+  cd "$tmp"
+  base=https://github.com/ZephyrDeng/resume/releases/latest/download
+  file="resume_$(uname -s)_$(uname -m).tar.gz"
+  curl -qfsSL --proto '=https' "$base/checksums.txt" -o checksums.txt
+  curl -qfsSL --proto '=https' "$base/$file" -o "$file"
+  awk -v name="$file" '$2 == name {print $1 "  " name}' checksums.txt > expected
+  if command -v sha256sum >/dev/null; then sha256sum -c expected; else shasum -a 256 -c expected; fi
+  tar -xzf "$file" resume
+  mkdir -p "$HOME/.local/bin"
+  install -m 755 resume "$HOME/.local/bin/resume"
+  "$HOME/.local/bin/resume" --version
+)
 ```
 
-Make sure `~/.local/bin` is on your `PATH`. Run the same command again to update. With Go installed, `go install github.com/ZephyrDeng/resume@latest` works too.
+Put `~/.local/bin` on your `PATH`. If you install with `go install github.com/ZephyrDeng/resume@latest` or a package manager, keep using that installer.
+
+**Standalone updates**  Use `resume --update check` to compare versions, `resume --update` to install the latest stable release and `resume --update rollback` to restore the previous binary. Updates require a writable, user-owned stable binary at `~/.local/bin/resume` without symlinks. Set `RESUME_AUTO_UPDATE=1` to check and install in the background at most daily on search. Unset it before rolling back. Checks are off by default.
+
+The updater uses HTTPS, verifies GitHub's SHA-256 digests for the archive and `checksums.txt`, checks the archive against that file and checks the Go module, version and platform before an atomic replacement. The initial install script checks the checksum file only. These checks share a GitHub trust source. They provide no independent signature or protection against a compromised publisher.
 
 The macOS binaries are not notarized. The command above is unaffected, but a copy downloaded in a browser is blocked until you run `xattr -d com.apple.quarantine resume`.
 
@@ -38,12 +56,17 @@ The **sessions** tab lists conversations; the **worktrees** tab lists checkouts,
 | Enter | Resume here; if the session is already running, switch to it |
 | Ctrl-O | Resume in a new window or tab |
 | Tab | Select several, then Enter opens each in its own window |
+| Ctrl-Y | Open suggestions, ↑↓ to choose, Tab to accept, Esc to cancel |
 | Ctrl-T | Sessions / worktrees |
 | Shift-Tab | Next agent |
 | Ctrl-R | [Jev reranking](#optional-jev-reranking), if configured |
 | Shift-↑ Shift-↓ | Scroll the preview |
 
 Tabs, agents and rows can be clicked. Mark `●` is running, `▪` archived, `✗` directory deleted.
+
+Exact matches light up in titles, paths, branches, excerpts and previews. Underlines and a typed → original pair explain spelling matches. Jev scores have a separate label. With `RESUME_JEV_EVIDENCE=1`, an extra question can select a passage from the supplied text at additional token cost. Only quotes verified in the same candidate are shown. Probabilities alone carry no citation.
+
+[Dark](docs/screens/normal.png) · [Light](docs/screens/light.png) · [Monochrome](docs/screens/plain.png) · [Mark sources and licenses](docs/identity.md). Use `NO_COLOR` or `RESUME_ASCII=1`. Labels use names alone where rights or a faithful one-row mark are unclear.
 
 ### Filters
 
@@ -52,8 +75,43 @@ Write them anywhere in the query, in the picker or with `--json`:
 ```text
 agent:claude,codex   -agent:pi    agent:!pi       names can be shortened
 dir:backend          dir:backend,!test            text in the directory path
+branch:fix/login     branch:feat,!wip
+tool:bash            type:tool git checkout
 date:today  yesterday  week  month  <2d  >1w      units: m h d w mo y
 ```
+
+`branch:` matches a case-insensitive substring of the recorded branch. `tool:bash login` searches conversations that have a matching call. `type:tool git checkout` searches only call metadata, possibly across calls in one session. The field holds up to 32 KiB of tool names, screened commands, paths and selected parameters per session. It excludes outputs. Redaction is best effort. Review excerpts before sharing. The text index rebuilds once on upgrade.
+
+### Completions, suggestions and favorites
+
+```bash
+source <(resume --completion bash)
+source <(resume --completion zsh)    # after compinit
+resume --completion fish | source
+
+resume --saved save fixes agent:codex branch:fix date:today
+resume --saved list
+resume --saved edit fixes branch:fix date:week
+resume --saved run fixes --json
+resume --saved delete fixes
+```
+
+Use the completion line for your shell. The generated scripts use static candidates. Only explicitly named queries are stored in `~/.local/share/resume/searches.json`. Rerunning a saved search reads the current index and resolves relative dates again. Results are never saved there.
+
+Ctrl-Y offers local favorites, dictionary prefixes, projects, branches and common filters. Only Tab accepts a suggestion. Outside this mode Tab keeps multi-select. Optionally set `RESUME_SUGGEST=gemma4` for local Ollama completions with `gemma4:e4b`, or `jev` to rank built-in options with your configured Jev service. The suggestion request includes current input and excludes the local dictionary and favorites. Jev can incur charges and sends that input off-device. Search reranking separately sends excerpts as described below.
+
+### Image search
+
+```bash
+resume --images --json --session 019a
+resume --images --ocr invoice
+resume --images --similar ./example.png
+resume --images --describe --semantic "flowchart"
+```
+
+Only `--images` scans attachments. Search local references, source, hash, OCR and descriptions. Results locate up to 200 attachments by session, message, file and position. Missing and remote references remain unavailable. Use `--refresh` to rescan. The separate cache at `~/.cache/resume/images/` contains derived text and can be deleted.
+
+`--similar` compares visual structure and mean color. `--ocr` requires Tesseract and appropriate language data, e.g. `RESUME_OCR_LANG=chi_sim+eng`. `--describe` explicitly sends images to Gemma 4 on local Ollama. `--semantic` compares query and caption or OCR embeddings using local `embeddinggemma`. No model downloads or image uploads. See [format coverage and limits](docs/sources.md).
 
 ## Agents
 
@@ -126,7 +184,15 @@ resume --rename watch --model haiku     # optional asynchronous naming
 
 `new` prints the full session ID. Use `--name` outside Git.
 
-Review the preview first. Two lowercase words joined by a hyphen can look like a generated session name. Explicit names from `new` and observed manual edits are protected. The organizer groups checkouts by their main repository and skips mixed or uncertain sessions. It moves idle sessions’ windows to the busiest or largest session in the project. Running programs keep their old `REX_SESSION`. Only sources emptied by this run are removed after checking for windows and detached blocks. Rex cannot combine that check and deletion atomically, so avoid opening windows in a source during cleanup.
+**Rename only** with `resume --rename --rename-only` to preview and `resume --rename apply --rename-only` to apply. This bypasses both transfers and cleanup. Rex defaults to labels, transfers from idle sources to the preferred session in the same repository, and checking emptied sources. Run `resume --rename --cleanup-only --verbose` to inspect existing empty sessions without moving or renaming anything. Disable the default steps independently with `--labels=false`, `--move=false` or `--cleanup=false`. Transfers recheck revisions, destination and each split's process, directory and activity. Existing processes keep their old `REX_SESSION`. Rex 1.0.1 lacks conditional atomic deletion, so the organizer retains even empty sources and explains why. Detached blocks are always retained.
+
+Reports show old and new names and transfer destinations. Success requires an acknowledgement and consistent independent read-back. Partial or unconfirmed writes return an error. No-op reports summarize skip reasons. Add `--verbose` for individual IDs. Explicit names from `new` and observed manual edits are protected. Review the preview, especially on first use when two lowercase words joined by a hyphen can look like a generated Rex name.
+
+### Other terminals
+
+Use `resume --rename --terminal wezterm` to preview and `resume --rename apply --terminal wezterm` to apply. Watch also works. Other values are `tmux`, `kitty`, `ghostty`, `iterm2` and `terminal`. These adapters set project titles only. tmux requires explicit `--take-over-tmux` because renaming disables native automatic naming. kitty requires existing remote control authorization. macOS adapters need automation permission or the iTerm2 Python API. No permissions are enabled automatically. See [verification and requirements](docs/validation.md).
+
+### Rex naming options
 
 Native agent and terminal titles take priority. Local keywords and project or agent names fill gaps. Only `--model haiku` or `--model pi:provider/model` enables inference. Even a preview with this option can incur charges. The selected CLI receives up to 12 verified, screened requests of 8–180 characters per batch. Screening can miss sensitive information. One-shot commands wait up to 20 seconds for one batch. Watch applies local changes first and checks each result against the current window and request. Applied runs track label and request hashes in `~/.local/state/rex-rename/labels.json`. A preview does not save results.
 
@@ -219,7 +285,7 @@ If you move old sessions elsewhere, set `RESUME_ARCHIVE` to a directory with `co
 ## Limits
 
 - If two sessions of the same agent run in one directory and neither shows its id, neither is marked as running.
-- Only what you typed and what the agent answered is searchable. Tool output, injected context, subagents and headless runs (`claude -p`, `codex exec`) are skipped.
+- Ordinary search omits tool output. Separate call and attachment search cover [recognized formats](docs/sources.md).
 - Session formats are undocumented and can change with any agent release.
 
 ## Development

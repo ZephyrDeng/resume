@@ -4,9 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"os"
 	"slices"
-	"time"
+	"strings"
 )
 
 func (o *organizer) inventory(ids []string) ([]rexSession, error) {
@@ -34,7 +33,7 @@ func (o *organizer) inventory(ids []string) ([]rexSession, error) {
 			}
 		}
 		for k := range o.state {
-			if !alive[k] {
+			if !alive[k] && (strings.HasPrefix(k, "model:") || strings.HasPrefix(k, "session:") || strings.HasPrefix(k, "window:")) {
 				delete(o.state, k)
 			}
 		}
@@ -68,29 +67,15 @@ func (o *organizer) inventory(ids []string) ([]rexSession, error) {
 	return sessions, nil
 }
 
-func describe(plan []change, verbose bool) {
-	for _, c := range plan {
-		if !verbose && !c.changed() {
-			continue
-		}
-		if c.dest != "" {
-			fmt.Printf("%s %q → %s [%s]\n", c.ID, c.Label, c.dest, c.reason)
-		} else {
-			fmt.Printf("%s %q → %q [%s]\n", c.ID, c.Label, c.name, c.reason)
-		}
-		for i, w := range c.windows {
-			if verbose || c.dest != "" || w.Label != c.Windows[i].Label {
-				fmt.Printf("  %s %q → %q → %s [%s]\n", w.ID, c.Windows[i].Label, w.Label, first(c.dest, c.ID), first(w.origin, "keep"))
-			}
-		}
-	}
-}
-
 var errRevision = errors.New("Rex layout changed")
 
-func (o *organizer) round(ids []string, answers suggestions) error {
-	start := time.Now()
+func (o *organizer) round(ids []string, answers suggestions) (out error) {
+	o.log = report{verbose: o.log.verbose}
+	defer func() { o.log.summary(o.mode, out) }()
 	return o.locked(func() error {
+		if o.noMove && o.noRename && !o.noCleanup {
+			return o.inspectEmpty(ids)
+		}
 		for attempt := 0; ; {
 			sessions, err := o.inventory(ids)
 			if err != nil {
@@ -108,23 +93,17 @@ func (o *organizer) round(ids []string, answers suggestions) error {
 				}
 				o.useAnswers(changes, answers)
 			}
+			o.explain(changes)
 			if o.mode != "" {
 				err = o.apply(changes)
 				if errors.Is(err, errRevision) && attempt == 0 {
+					o.log = report{verbose: o.log.verbose}
 					attempt++
 					ids = nil
 					continue
 				}
 				if err != nil {
-					if o.ctx.Err() != nil {
-						return o.ctx.Err()
-					}
-					fmt.Fprintln(os.Stderr, "Rex write interrupted, checking current layout")
-					fresh, e := o.inventory(nil)
-					if e == nil {
-						describe(o.plan(fresh), true)
-					}
-					return errors.Join(err, e)
+					return err
 				}
 				o.remember(changes)
 				if o.mode == "watch" && !o.running && o.model != "" {
@@ -133,14 +112,6 @@ func (o *organizer) round(ids []string, answers suggestions) error {
 						go func() { o.pending <- o.generate(batch) }()
 					}
 				}
-			}
-			describe(changes, o.mode != "watch")
-			if o.mode != "watch" {
-				count := 0
-				for _, s := range sessions {
-					count += len(s.Windows)
-				}
-				fmt.Printf("%s: %d sessions, %d windows, %s\n", first(o.mode, "preview"), len(sessions), count, time.Since(start).Round(time.Millisecond))
 			}
 			return nil
 		}
@@ -160,6 +131,25 @@ local function check(id)
   local v=assert(rex.call("session.view",{session_id=id}))
   if v.revision~=revisions[id] then conflict=true; error("revision changed") end
 end
+-- Recheck the complete split set immediately before each transfer.
+local function check_blocks(id)
+  local guards=assert(rex.args.guards[id])
+  assert(#guards>0,"missing blocks")
+  local host=assert(rex.call("server.status")).host_id
+  for _,g in ipairs(guards) do
+    assert(g.Host==host and host~="","remote block")
+    local function get(m)
+      return assert(rex.call("block.method",{session_id=id,block_id=g.BID,method=m}))
+    end
+    local p=assert(get("process").foreground)
+    assert(p.pid==g.PID and p.cwd==g.Cwd,"process changed")
+    local busy=false
+    for _,r in ipairs(assert(get("program_status").records)) do
+      if r.state=="working" or r.state=="blocked" then busy=true end
+    end
+    assert(busy==g.Busy,"activity changed")
+  end
+end
 local done=0
 local ok,err=pcall(function()
   for id,revision in pairs(revisions) do
@@ -175,6 +165,9 @@ local ok,err=pcall(function()
       method="session.set_window_label"
     end
     if op.Dest~="" then
+      check_blocks(op.SID)
+      check_blocks(op.Dest)
+      check(op.SID)
       check(op.Dest)
       method="session.transfer_window"
       args.to_session_id=op.Dest
@@ -185,6 +178,14 @@ local ok,err=pcall(function()
     revisions[op.SID]=r.revision
     if op.Dest~="" then revisions[op.Dest]=r.to_revision end
     done=i
+    if op.Dest~="" then
+      for _,guard in ipairs(rex.args.windows[op.WID]) do
+        local source=rex.args.guards[op.SID]
+        for j,g in ipairs(source) do
+          if g.BID==guard then table.insert(rex.args.guards[op.Dest],table.remove(source,j)); break end
+        end
+      end
+    end
   end
 end)
 return {done=done,failed=err,conflict=conflict}`
@@ -196,20 +197,74 @@ for id,revision in pairs(rex.args.sources) do
   local v=assert(rex.call("session.attach",args)).view
   local blocks=assert(rex.call("session.list_blocks",args)).blocks
   assert(v.session_id==id and v.revision==revision and not v.windows and type(blocks)=="table","source changed")
-  out[id]=false
-  if next(blocks)==nil then
-    assert(rex.call("session.destroy",args))
-    out[id]=true
-  end
+  -- No conditional destroy in Rex. Never send an unconditional destroy.
+  if next(blocks)==nil then out[id]="non-atomic cleanup unavailable"
+  else out[id]="detached blocks" end
 end
 return out`
 
+// A standalone cleanup audit must not depend on a project or a foreground
+// process (an empty session has neither). Always retain on this API.
+func (o *organizer) inspectEmpty(ids []string) error {
+	if ids == nil {
+		var err error
+		ids, err = o.list()
+		if err != nil {
+			return err
+		}
+	}
+	sessions, err := o.views(ids)
+	if err != nil {
+		return err
+	}
+	empty := map[string]int64{}
+	for _, s := range sessions {
+		o.known[s.ID] = s
+		if len(s.Windows) != 0 {
+			o.log.skip(s.ID, "retained: windows present")
+			continue
+		}
+		empty[s.ID] = s.Revision
+	}
+	if len(empty) == 0 {
+		return nil
+	}
+	var reasons map[string]string
+	if err := o.do(removeEmpty, map[string]any{"sources": empty}, &reasons); err != nil {
+		return err
+	}
+	for _, id := range slices.Sorted(maps.Keys(empty)) {
+		reason := reasons[id]
+		if reason == "" {
+			return fmt.Errorf("missing cleanup status for %s", id)
+		}
+		o.log.skip(id, "retained: "+reason)
+	}
+	return nil
+}
+
 func (o *organizer) apply(plan []change) error {
+	guards := map[string][]blockGuard{}
+	windows := map[string][]string{}
+	old := map[string]string{}
 	touched := map[string]bool{}
 	groups := map[string][]operation{}
 	expected := map[string]change{}
 	for _, c := range plan {
 		expected[c.ID] = c
+		guards[c.ID] = c.guards
+		old[c.ID] = c.Label
+		for _, w := range c.Windows {
+			old[w.ID] = w.Label
+			for _, layer := range w.Layers {
+				for _, b := range layer.Blocks {
+					windows[w.ID] = append(windows[w.ID], b.ID)
+				}
+			}
+		}
+		if c.dest != "" && (o.noMove || c.busy) {
+			return errors.New("unsafe transfer")
+		}
 		if !c.changed() {
 			continue
 		}
@@ -241,13 +296,14 @@ func (o *organizer) apply(plan []change) error {
 	}
 	for _, s := range before {
 		c := expected[s.ID]
-		if s.Revision != c.Revision || s.Label != c.Label {
+		if s.Revision != c.Revision || s.Label != c.Label || !slices.EqualFunc(s.Windows, c.Windows, func(a, b rexWindow) bool { return a.ID == b.ID && a.Label == b.Label && a.Focus == b.Focus }) {
 			return fmt.Errorf("%w: %s", errRevision, s.ID)
 		}
 	}
 	keys := slices.Sorted(maps.Keys(groups))
-	done := make([][]operation, len(keys))
+	done := make([]int, len(keys))
 	err = rexParallel(len(keys), func(i int) error {
+		done[i] = -1
 		ops := groups[keys[i]]
 		rev := map[string]int64{}
 		for _, op := range ops {
@@ -261,13 +317,22 @@ func (o *organizer) apply(plan []change) error {
 			Failed   string
 			Conflict bool
 		}
-		if e := o.do(writeProject, map[string]any{"ops": ops, "revisions": rev}, &result); e != nil {
+		projectGuards := map[string][]blockGuard{}
+		projectWindows := map[string][]string{}
+		for _, op := range ops {
+			if op.Dest != "" {
+				projectGuards[op.SID] = guards[op.SID]
+				projectGuards[op.Dest] = guards[op.Dest]
+				projectWindows[op.WID] = windows[op.WID]
+			}
+		}
+		if e := o.do(writeProject, map[string]any{"ops": ops, "revisions": rev, "guards": projectGuards, "windows": projectWindows}, &result); e != nil {
 			return e
 		}
 		if result.Done < 0 || result.Done > len(ops) {
 			return errors.New("invalid Rex write count")
 		}
-		done[i] = ops[:result.Done]
+		done[i] = result.Done
 		if result.Conflict && result.Done == 0 && len(keys) == 1 {
 			return errRevision
 		}
@@ -276,27 +341,55 @@ func (o *organizer) apply(plan []change) error {
 		}
 		return nil
 	})
-	for _, ops := range done {
-		for _, op := range ops {
-			if op.Dest != "" {
-				fmt.Printf("moved %s → %s (running processes retain REX_SESSION)\n", op.WID, op.Dest)
-				continue
+	if errors.Is(err, errRevision) {
+		return err
+	}
+	after, readErr := o.views(ids)
+	err = errors.Join(err, readErr)
+	owner, labels := map[string]string{}, map[string]string{}
+	for _, s := range after {
+		labels[s.ID] = s.Label
+		for _, w := range s.Windows {
+			if _, dup := owner[w.ID]; dup {
+				owner[w.ID] = "ambiguous"
+			} else {
+				owner[w.ID] = s.ID
 			}
+			labels[w.ID] = w.Label
+		}
+	}
+	for i, key := range keys {
+		for j, op := range groups[key] {
 			id := first(op.WID, op.SID)
-			o.state[id] = digest(op.Label)
-			if err != nil {
-				fmt.Fprintln(os.Stderr, "renamed", id)
+			kind, from, to := "rename", old[id], op.Label
+			dest := expected[op.SID].dest
+			ok := labels[id] == op.Label && (op.WID == "" || owner[id] == op.SID || dest != "" && owner[id] == dest)
+			if op.Dest != "" {
+				kind, from, to = "move", op.SID, op.Dest
+				ok = owner[id] == op.Dest
 			}
+			status := "confirmed"
+			switch {
+			case done[i] < 0:
+				status = "unconfirmed (missing ACK)"
+			case j >= done[i]:
+				o.log.skip(id, "not acknowledged after interruption")
+				continue
+			case !ok:
+				status = "unconfirmed (read-back failed)"
+				if readErr == nil {
+					err = errors.Join(err, fmt.Errorf("read-back mismatch: %s", id))
+				}
+			case kind == "rename":
+				o.state[id] = digest(op.Label)
+			}
+			o.log.change(status, kind, id, from, to)
 		}
 	}
 	if err != nil {
 		return err
 	}
-	after, err := o.views(ids)
-	if err != nil {
-		return err
-	}
-	labels := map[string]map[string]string{}
+	bySession := map[string]map[string]string{}
 	sources := map[string]int64{}
 	for _, s := range after {
 		c := expected[s.ID]
@@ -308,9 +401,9 @@ func (o *organizer) apply(plan []change) error {
 		} else if s.Label != c.name {
 			return fmt.Errorf("session label mismatch: %s", s.ID)
 		}
-		labels[s.ID] = map[string]string{}
+		bySession[s.ID] = map[string]string{}
 		for _, w := range s.Windows {
-			labels[s.ID][w.ID] = w.Label
+			bySession[s.ID][w.ID] = w.Label
 		}
 		s.repo = c.repo
 		o.known[s.ID] = s
@@ -318,7 +411,7 @@ func (o *organizer) apply(plan []change) error {
 	for _, id := range ids {
 		c := expected[id]
 		for _, w := range c.windows {
-			if v, ok := labels[first(c.dest, id)][w.ID]; !ok || v != w.Label {
+			if v, ok := bySession[first(c.dest, id)][w.ID]; !ok || v != w.Label {
 				return fmt.Errorf("window read-back mismatch: %s", w.ID)
 			}
 		}
@@ -327,7 +420,13 @@ func (o *organizer) apply(plan []change) error {
 		return nil
 	}
 	// Rex 没有按 revision 原子检查并删除的接口。
-	var removed map[string]bool
+	if o.noCleanup {
+		for id := range sources {
+			o.log.skip(id, "cleanup disabled")
+		}
+		return nil
+	}
+	var removed map[string]string
 	if err = o.do(removeEmpty, map[string]any{"sources": sources}, &removed); err != nil {
 		return err
 	}
@@ -339,13 +438,14 @@ func (o *organizer) apply(plan []change) error {
 		if _, ok := removed[id]; !ok {
 			return fmt.Errorf("missing cleanup result for %s", id)
 		}
-		if !removed[id] {
-			fmt.Println("retained detached blocks in", id)
+		if reason := removed[id]; reason != "" {
+			o.log.skip(id, "retained: "+reason)
 			continue
 		}
 		if slices.Contains(left, id) {
 			return fmt.Errorf("session still present: %s", id)
 		}
+		o.log.change("confirmed", "cleanup", id, expected[id].Label, "removed")
 		delete(o.known, id)
 		delete(o.state, id)
 	}

@@ -74,7 +74,21 @@ func parseGrok(file string) (*parsed, error) {
 	open := false   // 最后一句还没说完
 	err := eachLine(file, func(line []byte) {
 		if !bytes.Contains(line, []byte("message_chunk")) && !bytes.Contains(line, []byte("rewind_marker")) {
-			open = open && !bytes.Contains(line, []byte(`"tool_call"`)) // 中间去调了工具，就是另一句了
+			if bytes.Contains(line, []byte(`"tool_call"`)) {
+				open = false
+				var call struct {
+					Params struct {
+						SessionID string
+						Update    struct {
+							SessionUpdate, Kind string
+							RawInput            json.RawMessage
+						}
+					}
+				}
+				if len(line) < 128<<10 && decode(line, &call) && call.Params.Update.SessionUpdate == "tool_call" && (call.Params.SessionID == "" || call.Params.SessionID == s.id) {
+					s.call(call.Params.Update.Kind, call.Params.Update.RawInput)
+				}
+			} // 中间去调了工具，就是另一句了
 			return
 		}
 		var d struct {
@@ -160,15 +174,18 @@ func parseCopilot(file string) (*parsed, error) {
 		var d struct {
 			Type, AgentID, Timestamp string
 			Data                     struct {
-				SessionID, AgentID, ParentToolCallID, Title, Content, InfoType, Message string
-				Detached                                                                string `json:"detachedFromSpawningParentSessionId"`
-				Context                                                                 struct{ Cwd, Branch string }
+				SessionID, AgentID, ParentToolCallID, Title, Content, InfoType, Message, ToolName string
+				Arguments                                                                         json.RawMessage
+				Detached                                                                          string `json:"detachedFromSpawningParentSessionId"`
+				Context                                                                           struct{ Cwd, Branch string }
 			}
 		}
 		if !decode(line, &d) || d.AgentID+d.Data.AgentID+d.Data.ParentToolCallID != "" { // 子 agent 说的
 			return
 		}
 		switch d.Type {
+		case "tool.execution_start":
+			s.call(d.Data.ToolName, d.Data.Arguments)
 		case "session.start":
 			s.id, s.cwd, s.branch = first(d.Data.SessionID, s.id), first(s.cwd, d.Data.Context.Cwd), first(s.branch, d.Data.Context.Branch)
 			s.hidden = s.hidden || d.Data.Detached != ""
@@ -227,8 +244,8 @@ func parseVSCode(file string) (*parsed, error) {
 			Timestamp float64
 			Message   struct{ Text string }
 			Response  []struct {
-				Kind  string
-				Value json.RawMessage
+				Kind, ToolID string
+				Value        json.RawMessage
 			}
 			ContentReferences []struct {
 				Reference struct{ URI struct{ FsPath string } }
@@ -253,6 +270,9 @@ func parseVSCode(file string) (*parsed, error) {
 		var reply strings.Builder // 一次回复被文件链接、工具调用切成很多段，正文是没有 kind 的那些
 		for _, p := range r.Response {
 			var text string
+			if p.Kind == "toolInvocationSerialized" {
+				s.call(p.ToolID, nil)
+			}
 			if p.Kind == "" && json.Unmarshal(p.Value, &text) == nil {
 				reply.WriteString(text)
 			}
@@ -370,9 +390,10 @@ func parseKimi(file string) (*parsed, error) {
 			Time    float64
 			Count   int
 			Message struct {
-				Role    string
-				Content json.RawMessage
-				Origin  struct{ Kind, Phase, Trigger, SkillName, SkillArgs, PluginID, CommandName, CommandArgs string }
+				Role      string
+				Content   json.RawMessage
+				ToolCalls json.RawMessage `json:"tool_calls"`
+				Origin    struct{ Kind, Phase, Trigger, SkillName, SkillArgs, PluginID, CommandName, CommandArgs string }
 			}
 			Event struct {
 				Type, StepUUID string
@@ -408,6 +429,9 @@ func parseKimi(file string) (*parsed, error) {
 			}
 			if o := m.Origin; (o.Kind == "skill_activation" || o.Kind == "plugin_command") && o.Trigger != "user-slash" {
 				return
+			}
+			if m.Role == "assistant" {
+				s.parts(m.ToolCalls, "openai")
 			}
 			said = append(said, draft{role: m.Role, text: text, key: m.Origin.Kind, at: at})
 		case "context.append_loop_event":
@@ -461,7 +485,21 @@ func parseFx(file string) (*parsed, error) {
 	s := &parsed{id: first(info.ID, filepath.Base(dir)), title: first(strings.TrimSpace(info.Title), old.Title), cwd: first(info.Root, info.Origin), hidden: info.Child, t: info.Updated}
 	err := eachLine(file, func(line []byte) {
 		var d struct {
-			At    int64 `json:"timestamp_ms"`
+			At      int64 `json:"timestamp_ms"`
+			Payload struct {
+				Turn struct {
+					User      struct{ Text string }
+					Assistant string
+					Execution struct {
+						Steps []struct {
+							Calls []struct {
+								Name string
+								Args json.RawMessage `json:"arguments_json"`
+							} `json:"tool_calls"`
+						} `json:"tool_steps"`
+					}
+				}
+			}
 			Event struct {
 				User, Steering, Assistant struct{ Text string }
 				Interrupted               struct {
@@ -470,8 +508,14 @@ func parseFx(file string) (*parsed, error) {
 			}
 		}
 		if decode(line, &d) {
-			s.say("user", first(d.Event.User.Text, d.Event.Steering.Text), d.At)
-			s.say("assistant", first(d.Event.Assistant.Text, d.Event.Interrupted.Text), d.At)
+			turn := d.Payload.Turn
+			for _, step := range turn.Execution.Steps {
+				for _, call := range step.Calls {
+					s.call(call.Name, call.Args)
+				}
+			}
+			s.say("user", first(d.Event.User.Text, d.Event.Steering.Text, turn.User.Text), d.At)
+			s.say("assistant", first(d.Event.Assistant.Text, d.Event.Interrupted.Text, turn.Assistant), d.At)
 		}
 	})
 	return s, errors.Join(err, s.untimed(file))
@@ -507,10 +551,14 @@ func parseVibe(file string) (*parsed, error) {
 		yolo: info.AutoApprove || info.Config.AutoApprove || info.Profile.Name == "auto-approve"}
 	err = eachLine(dir+"/messages.jsonl", func(line []byte) {
 		var m struct {
-			Role    string
-			Content json.RawMessage
+			Role      string
+			Content   json.RawMessage
+			ToolCalls json.RawMessage `json:"tool_calls"`
 		}
 		if decode(line, &m) {
+			if m.Role == "assistant" {
+				s.parts(m.ToolCalls, "openai")
+			}
 			s.say(m.Role, textOf(m.Content), 0)
 		}
 	})

@@ -56,6 +56,7 @@ func main() {
 	per := flag.Bool("haystack", false, "论文的做法：每题只在自己的约 48 个会话里找；默认在全部约 1.9 万个会话里找")
 	limit := flag.Int("n", 0, "只跑前 n 题")
 	resume := flag.String("resume", "resume", "resume 的路径")
+	previous := flag.String("previous", "", "交替测另一个 resume，使用独立 HOME 和索引（全量模式）")
 	fr := flag.String("fr", "", "fast-resume 的路径，不填就不测")
 	cass := flag.String("cass", "", "cass 的路径，不填就不测")
 	flag.Parse()
@@ -80,6 +81,30 @@ func main() {
 		{"cass", *cass, []string{"index", "--full", "--json"}, func(q string) []string {
 			return []string{"search", "--json", "--fields", "minimal", "--limit", "200", "--", q}
 		}, regexp.MustCompile(`"source_path":\s*"[^"]*/` + uuid)},
+	}
+	homeOf := func(t tool) string {
+		if t.name == "previous" {
+			return root + "/previous"
+		}
+		return pool
+	}
+	if *previous != "" {
+		if *per {
+			log.Fatal("-previous requires full pool mode")
+		}
+		prev := tools[0]
+		prev.name = "previous"
+		prev.bin = *previous
+		tools = append(tools, prev)
+		check(os.MkdirAll(homeOf(prev), 0700))
+		dst := homeOf(prev) + "/.claude"
+		if err := os.Symlink(pool+"/.claude", dst); err != nil {
+			target, e := os.Readlink(dst)
+			check(e)
+			if target != pool+"/.claude" {
+				log.Fatal("unexpected previous corpus path")
+			}
+		}
 	}
 	styles := []style{{"原问句", func(q question) string { return q.Text }}, {"3 个词", func(q question) string { return bm.rarest(q.Text, 3) }}}
 
@@ -116,7 +141,7 @@ func main() {
 			if first == nil {
 				first = t.search("warm up")
 			}
-			_, rss := t.run(pool, first)
+			_, rss := t.run(homeOf(*t), first)
 			notes = append(notes, fmt.Sprintf("%s：建索引 %.0f 秒，内存峰值 %d MB", t.name, time.Since(start).Seconds(), rss>>20))
 		}
 		if *per {
@@ -142,9 +167,14 @@ func main() {
 	for i, st := range styles {
 		scores, times, peaks := make([]score, len(tools)), make([][]time.Duration, len(tools)), make([]int64, len(tools))
 		for j, q := range qs { // 一条一条跑，各工具轮流，机器忙起来时一起慢
-			for k, t := range tools {
+			for n := range tools {
+				k := n
+				if j%2 == 1 {
+					k = len(tools) - 1 - n
+				}
+				t := tools[k]
 				start := time.Now()
-				out, rss := t.run(pool, t.search(words[i][j]))
+				out, rss := t.run(homeOf(t), t.search(words[i][j]))
 				times[k], peaks[k] = append(times[k], time.Since(start)), max(peaks[k], rss)
 				scores[k].add(q, t.parse(out))
 			}

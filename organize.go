@@ -117,8 +117,10 @@ func (n naming) terminal(name string) string {
 }
 
 type organizer struct {
-	ctx context.Context
-	rex func(any, ...string) error
+	ctx                         context.Context
+	log                         report
+	noMove, noCleanup, noRename bool
+	rex                         func(any, ...string) error
 	naming
 	mode, model string
 	known       map[string]rexSession
@@ -149,16 +151,27 @@ func organize(args []string) error {
 	fs.Usage = func() {
 		fmt.Fprintln(fs.Output(), `resume --rename [apply|watch] [--model haiku|pi:provider/model]   (default: preview)
 resume --rename watch [--interval 60]
+  [--terminal rex|tmux|kitty|wezterm|ghostty|terminal|iterm2] [--take-over-tmux]
+  [--rename-only|--cleanup-only] [--labels=false] [--move=false] [--cleanup=false] [--verbose]
 resume --rename new [-c DIR] [--name SESSION] [--window TITLE] [-- COMMAND ...]`)
 	}
 	var name, window, cwd string
 	var interval int
+	var only, inspectEmpty, move, cleanup, rename, verbose, takeOver bool
+	terminal := fs.String("terminal", "rex", "terminal")
 	if mode == "new" {
 		fs.StringVar(&cwd, "c", ".", "directory")
 		fs.StringVar(&cwd, "cwd", ".", "directory")
 		fs.StringVar(&name, "name", "", "session")
 		fs.StringVar(&window, "window", "", "window")
 	} else {
+		fs.BoolVar(&takeOver, "take-over-tmux", false, "disable automatic-rename")
+		fs.BoolVar(&inspectEmpty, "cleanup-only", false, "inspect empty Rex sessions without renaming or moving")
+		fs.BoolVar(&only, "rename-only", false, "never transfer or clean")
+		fs.BoolVar(&rename, "labels", true, "rename sessions and windows")
+		fs.BoolVar(&move, "move", true, "move idle windows")
+		fs.BoolVar(&cleanup, "cleanup", true, "check emptied sources for safe cleanup")
+		fs.BoolVar(&verbose, "verbose", false, "show individual skips")
 		fs.StringVar(&model, "model", model, "model")
 		if mode == "watch" {
 			fs.IntVar(&interval, "interval", 60, "seconds")
@@ -194,6 +207,23 @@ resume --rename new [-c DIR] [--name SESSION] [--window TITLE] [-- COMMAND ...]`
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	o := organizer{ctx: ctx, naming: n, mode: mode, model: model, known: map[string]rexSession{}, pending: make(chan suggestions, 1)}
+	if inspectEmpty {
+		if only || !cleanup || *terminal != "rex" {
+			return errors.New("--cleanup-only requires Rex and cannot be combined with --rename-only or --cleanup=false")
+		}
+		move, rename = false, false
+	}
+	if only && !rename || !rename && model != "" {
+		return errors.New("incompatible label options")
+	}
+	o.noMove, o.noCleanup, o.noRename = only || !move, only || !cleanup, !rename
+	o.log.verbose = verbose
+	if *terminal != "rex" {
+		if mode == "new" || model != "" || !rename {
+			return errors.New("new, models and move-only are Rex-specific")
+		}
+		return o.terminalLoop(*terminal, takeOver, interval)
+	}
 	o.rex = localRex(ctx)
 	switch mode {
 	case "watch":

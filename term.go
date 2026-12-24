@@ -12,6 +12,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/rivo/uniseg"
 	"golang.org/x/term"
 )
 
@@ -252,15 +253,39 @@ func charWidth(c rune) int {
 	return 1
 }
 
+// Never split an extended grapheme, including ZWJ emoji and combining marks.
+func cluster(s string) (int, int) {
+	if s[0] < 128 && (len(s) == 1 || s[1] < 128) {
+		return 1, charWidth(rune(s[0]))
+	}
+	g, _, w, _ := uniseg.FirstGraphemeClusterInString(s, -1)
+	return len(g), w
+}
 func width(s string) (w int) {
-	for _, c := range s {
-		w += charWidth(c)
+	for len(s) > 0 {
+		n, d := cluster(s)
+		w += d
+		s = s[n:]
 	}
 	return
+}
+func clip(s string, limit int) (int, int) {
+	i, w := 0, 0
+	for i < len(s) {
+		n, d := cluster(s[i:])
+		if w+d > limit {
+			break
+		}
+		i += n
+		w += d
+	}
+	return i, w
 }
 
 // 一行里从左往右写。超过 max 列就截断；控制字符一律丢掉，对话里的转义序列不能影响终端
 type cells struct {
+	theme theme
+	fuzzy []string
 	strings.Builder
 	at  int
 	bg  string
@@ -271,30 +296,18 @@ func (r *cells) put(style, s string, max int) {
 	if max <= 0 {
 		return
 	}
-	cut, w := len(s), 0
-	for i, c := range s {
-		if w += charWidth(c); w > max {
-			cut = i
-			break
-		}
+	cut, w := clip(s, max)
+	if cut < len(s) {
+		cut, w = clip(s, max-1)
 	}
-	if cut < len(s) { // 给省略号让出一列
-		w = 0
-		for i, c := range s {
-			if w+charWidth(c) > max-1 {
-				cut = i
-				break
-			}
-			w += charWidth(c)
-		}
-	}
+	style = r.theme.style(style)
 	r.WriteString("\x1b[0" + r.bg)
 	if style != "" {
 		r.WriteString(";" + style)
 	}
 	r.WriteByte('m')
 	for _, c := range s[:cut] {
-		if c >= 0x20 && c != 0x7f && (c < 0x80 || c >= 0xa0) {
+		if c >= 0x20 && c < 0x7f || c >= 0xa0 && !unicode.Is(unicode.Bidi_Control, c) {
 			r.WriteRune(c)
 		}
 	}
@@ -316,16 +329,26 @@ func (r *cells) to(col int) {
 
 // 写一段文字，把 words 里的词标出来
 func (r *cells) mark(style, hot, s string, words []string, max int) {
+	if len(words) == 0 && len(r.fuzzy) == 0 {
+		r.put(style, s, max)
+		return
+	}
 	end := r.at + max
 	for s != "" && r.at < end {
 		from, size := len(s), 0
+		matchStyle := hot
 		for _, w := range words {
-			if i := indexFold(bytesOf(s), w); i >= 0 && (i < from || i == from && len(w) > size) {
+			if i := indexFold(bytesOf(s), w); len(w) > 0 && i >= 0 && (i < from || i == from && len(w) > size) {
 				from, size = i, len(w)
 			}
 		}
+		for _, w := range r.fuzzy {
+			if i := tokenOffset(s, w); i >= 0 && i < from {
+				from, size, matchStyle = i, len(w), fuzzyStyle
+			}
+		}
 		if from > 0 {
-			if w := width(s[:from]); w > end-r.at || size > 0 && w == end-r.at {
+			if n, w := clip(s[:from], end-r.at); n < from || size > 0 && w == end-r.at {
 				r.put(style, s, end-r.at)
 				return
 			}
@@ -333,10 +356,10 @@ func (r *cells) mark(style, hot, s string, words []string, max int) {
 		}
 		if size > 0 {
 			if width(s[from:from+size]) > end-r.at || width(s[from:from+size]) == end-r.at && from+size < len(s) {
-				r.put(hot, s[from:], end-r.at)
+				r.put(matchStyle, s[from:], end-r.at)
 				return
 			}
-			r.put(hot, s[from:from+size], end-r.at)
+			r.put(matchStyle, s[from:from+size], end-r.at)
 		}
 		s = s[from+size:]
 	}
@@ -351,14 +374,17 @@ func wrap(s string, w, limit int) (out []string) {
 				return
 			}
 			n, end, space := 0, len(para), 0
-			for i, c := range para {
-				if n += charWidth(c); n > w {
+			for i := 0; i < len(para); {
+				size, d := cluster(para[i:])
+				c := para[i]
+				if n += d; n > w {
 					end = i
 					break
 				}
 				if c == ' ' {
 					space = i
 				}
+				i += size
 			}
 			if end == len(para) || end == 0 {
 				out = append(out, para)

@@ -26,6 +26,10 @@ type unit struct {
 }
 
 type session struct {
+	near                                []spelling
+	evidence                            string
+	probability                         *float64
+	calls, toolMatch                    string
 	file, id, agent, cwd, branch, title string
 	t                                   int64
 	yolo                                bool

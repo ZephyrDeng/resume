@@ -103,7 +103,7 @@ func locate(x *index, s *session) (spot, error) {
 	if repo == "" {
 		repo = mainRepo(s.cwd)
 	}
-	if repo == "" {
+	if repo == "" || !exists(repo+"/.git/HEAD") {
 		return spot{dir: home}, nil
 	}
 	if tree == "" {

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 )
 
@@ -18,17 +19,17 @@ var agents = []*agent{
 		command: func(s *session) []string {
 			return with(s.yolo, []string{"claude", "--resume", s.id}, "--dangerously-skip-permissions")
 		}},
-	{name: "codex", color: 36,
+	{name: "codex", color: 255,
 		list:    func() []unit { return walk("codex", codexDir()+"/sessions", 1, 9) },
 		parse:   func(f string) (*parsed, error) { return parse("codex", f) },
 		command: func(s *session) []string { return []string{"codex", "resume", s.id} }},
-	{name: "pi", color: 141,
+	{name: "pi", color: 210,
 		list:    func() []unit { dir, depth := piDir(); return walk("pi", dir, depth, depth) },
 		parse:   func(f string) (*parsed, error) { return parse("pi", f) },
 		command: func(s *session) []string { return []string{"pi", "--session", s.file} }},
-	{name: "agy", color: 69, list: listAgy, parse: parseAgy,
+	{name: "agy", color: 75, list: listAgy, parse: parseAgy,
 		command: func(s *session) []string { return []string{"agy", "--conversation", s.id} }},
-	{name: "cursor", color: 244,
+	{name: "cursor", color: 254,
 		list: func() []unit {
 			return inDirs("cursor", home+"/.cursor/chats", 2, "store.db", "store.db-wal", "meta.json")
 		},
@@ -36,19 +37,19 @@ var agents = []*agent{
 		command: func(s *session) []string {
 			return with(s.yolo, []string{"cursor-agent", "--resume", s.id}, "--yolo")
 		}},
-	{name: "grok", color: 102,
+	{name: "grok", color: 255,
 		list: func() []unit {
 			return inDirs("grok", envPath("GROK_HOME", home+"/.grok")+"/sessions", 2, "updates.jsonl", "summary.json")
 		},
 		parse:   parseGrok,
 		command: func(s *session) []string { return []string{"grok", "--resume", s.id} }},
-	{name: "copilot", color: 103, list: listCopilot, parse: parseCopilot,
+	{name: "copilot", color: 141, list: listCopilot, parse: parseCopilot,
 		command: func(s *session) []string { return []string{"copilot", "--resume", s.id} }},
-	{name: "copilot-vscode", color: 32, list: listVSCode, parse: parseVSCode,
+	{name: "copilot-vscode", color: 141, list: listVSCode, parse: parseVSCode,
 		command: func(s *session) []string { return []string{"code", s.cwd} }}, // 没有打开某个聊天的命令
-	{name: "opencode", color: 137, list: listOpenCode, expand: expandOpenCode, parse: parseOpenCode,
+	{name: "opencode", color: 250, list: listOpenCode, expand: expandOpenCode, parse: parseOpenCode,
 		command: func(s *session) []string { return []string{"opencode", s.cwd, "--session", s.id} }},
-	{name: "crush", color: 99, list: listCrush, expand: expandCrush, parse: parseCrush,
+	{name: "crush", color: 141, list: listCrush, expand: expandCrush, parse: parseCrush,
 		command: func(s *session) []string { return []string{"crush", "--session", s.id} }},
 	{name: "kimi", color: 39,
 		list: func() []unit {
@@ -58,14 +59,14 @@ var agents = []*agent{
 		},
 		parse:   parseKimi,
 		command: func(s *session) []string { return []string{"kimi", "--session", s.id} }},
-	{name: "hermes", color: 178,
+	{name: "hermes", color: 220,
 		list: func() []unit { return dbUnit("hermes", envPath("HERMES_HOME", home+"/.hermes")+"/state.db") }, expand: expandHermes, parse: parseHermes,
 		command: func(s *session) []string { return []string{"hermes", "--resume", s.id} }},
-	{name: "vibe", color: 202, list: listVibe, parse: parseVibe,
+	{name: "vibe", color: 208, list: listVibe, parse: parseVibe,
 		command: func(s *session) []string {
 			return with(s.yolo, []string{"vibe", "--resume", s.id}, "--agent", "auto-approve")
 		}},
-	{name: "fx", color: 246,
+	{name: "fx", color: 255,
 		list: func() []unit {
 			return inDirs("fx", absPath("FX_HOME", home+"/.fx")+"/sessions", 1, "events.jsonl", "session.json", "display.json")
 		},
@@ -126,6 +127,17 @@ func walk(agent, root string, from, to int) (out []unit) {
 	for depth := 1; depth <= to && len(dirs) > 0; depth++ {
 		lists := make([][]entry, len(dirs))
 		parallel(len(dirs), func(i int) { lists[i] = readDir(dirs[i]) })
+		// The final depth holds most session files. Reserve once to avoid
+		// repeatedly copying the entire result when refreshing large homes.
+		if depth == to {
+			n := 0
+			for _, list := range lists {
+				n += len(list)
+			}
+			if n > 128 {
+				out = slices.Grow(out, n)
+			}
+		}
 		var next []string
 		for i, list := range lists {
 			for _, e := range list {
