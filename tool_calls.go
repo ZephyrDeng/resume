@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"unicode"
 )
 
 const maxToolBytes = 32 << 10
@@ -15,7 +16,7 @@ var dangerousArg = lazyPattern(`(?i)token|password|passwd|access.key|api.key|sec
 
 // Deliberately narrow. Never ingest bodies, environment, stdin, diffs or results.
 func (p *parsed) call(name string, raw json.RawMessage) {
-	if p.calls.Len() >= maxToolBytes || !toolName().MatchString(name) || sensitive(name) && secret.MatchString(name) {
+	if p.calls.Len() >= maxToolBytes || !toolName().MatchString(name) || secret.MatchString(name) {
 		return
 	}
 	var params map[string]any
@@ -35,18 +36,34 @@ func (p *parsed) call(name string, raw json.RawMessage) {
 		default:
 			continue
 		}
-		v, _ := json.Marshal(params[key])
+		value := params[key]
+		if list, ok := value.([]any); ok {
+			var args []string
+			for _, arg := range list {
+				text, ok := arg.(string)
+				if !ok {
+					args = nil
+					break
+				}
+				args = append(args, text)
+			}
+			if len(args) == 0 {
+				continue
+			}
+			value = strings.Join(args, " ")
+		}
+		v, _ := json.Marshal(value)
 		if len(v) > 1024 || dangerousArg().Match(v) || len(v) == 0 || v[0] == '{' {
 			continue
 		}
-		var value string
-		if json.Unmarshal(v, &value) != nil {
-			value = string(v)
+		var text string
+		if json.Unmarshal(v, &text) != nil {
+			text = string(v)
 		}
-		if dangerousArg().MatchString(value) || strings.ContainsAny(value, "\r\n\x00") {
+		if dangerousArg().MatchString(text) || strings.ContainsFunc(text, unicode.IsControl) {
 			continue
 		}
-		words = append(words, key+"="+redact(value, 0, len(value)))
+		words = append(words, key+"="+redact(text, 0, len(text)))
 	}
 	line := strings.Join(words, " ")
 	if len(line) <= 2048 && p.calls.Len()+len(line) < maxToolBytes {

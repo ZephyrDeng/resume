@@ -155,6 +155,9 @@ func show(x *index, id, q string, live map[string]running) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	parsed := parseQuery(q, time.Now())
+	q = parsed.text
+	s.toolMatch = toolHit(s, parsed.toolTerms)
 	out := []string{s.title, "", s.agent + "  " + s.id, "目录  " + s.cwd, "分支  " + first(s.branch, "未记录")}
 	note, err := status(x, s, live)
 	if err != nil {

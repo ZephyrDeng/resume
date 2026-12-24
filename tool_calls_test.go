@@ -22,6 +22,10 @@ func TestToolIndexAndBranch(t *testing.T) {
 			t.Fatalf("%s %+v", q, a)
 		}
 	}
+	detail := w.run("--show", id(1), "type:tool", "checkout")
+	if !strings.Contains(detail.stdout, "git checkout debug-topic") {
+		t.Fatal(detail)
+	}
 	for _, q := range []string{"tool:password123", "tool:sensitive", "tool:工具输出词", "tool:Bash branch:feature", "type:tool 结账页"} {
 		if len(w.json(q)) != 0 {
 			t.Fatal(q)
@@ -43,5 +47,18 @@ func TestToolFormats(t *testing.T) {
 		if err != nil || !strings.Contains(p.calls.String(), "go test") || strings.Contains(p.calls.String(), "no-output") {
 			t.Fatal(a, err, p.calls.String())
 		}
+	}
+}
+
+func TestBoundedToolArguments(t *testing.T) {
+	var p parsed
+	p.call("shell", []byte(`{"args":["git","log","--oneline"],"cmd":"echo \u001b[2J","env":"do not index"}`))
+	p.call("post", []byte(`{"args":["curl","-u","someone:abc"]}`))
+	p.call("post", []byte(`{"args":[{"headers":["abc"]}]}`))
+	for range 10000 {
+		p.call("short", nil)
+	}
+	if got := p.calls.String(); !strings.Contains(got, "git log --oneline") || strings.Contains(got, "abc") || strings.Contains(got, "echo") || strings.Contains(got, "index") || len(got) > maxToolBytes {
+		t.Fatal(got[:min(len(got), 100)])
 	}
 }

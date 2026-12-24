@@ -381,7 +381,7 @@ func parseOpenCode(file string) (*parsed, error) {
 		}
 		return s, err
 	}
-	rows, err = rowsOf(db, `SELECT CASE WHEN json_extract(p.data,'$.type')='tool' THEN p.data END tool,json_extract(m.data, '$.role') role, json_extract(p.data, '$.text') text, json_extract(p.data, '$.synthetic') auto
+	rows, err = rowsOf(db, `SELECT CASE WHEN json_extract(p.data,'$.type')='tool' THEN json_object('tool',json_extract(p.data,'$.tool'),'state',json_object('input',json_extract(p.data,'$.state.input'))) END tool,json_extract(m.data, '$.role') role, json_extract(p.data, '$.text') text, json_extract(p.data, '$.synthetic') auto
 		FROM part p JOIN message m ON m.id=p.message_id WHERE p.session_id=? AND json_extract(p.data, '$.type') IN ('text','tool') ORDER BY m.time_created, m.id, p.time_created, p.id`, id)
 	for _, r := range rows {
 		if tool := r.str("tool"); tool != "" {
@@ -657,6 +657,9 @@ func parseAgyDB(file string) (*parsed, error) {
 			}
 			s.say("user", string(text), int64(at)*1000)
 			continue
+		}
+		for call := range protoValues(protoField(b, 20), 7) {
+			s.call(string(protoField(call, 2)), protoField(call, 3))
 		}
 		text := protoField(b, 20, 1)
 		if text == nil {

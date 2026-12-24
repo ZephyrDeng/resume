@@ -25,9 +25,16 @@ func (s *session) corrections() (pairs []spelling) {
 	return
 }
 func tokenMatch(field, word string) string {
-	if word == "" {
-		return ""
+	if i := tokenOffset(field, word); i >= 0 {
+		return field[i : i+len(word)]
 	}
+	return ""
+}
+func tokenOffset(field, word string) int {
+	if word == "" {
+		return -1
+	}
+	start := 0
 	for len(field) >= len(word) {
 		i := indexFold(bytesOf(field), word)
 		if i < 0 {
@@ -37,11 +44,12 @@ func tokenMatch(field, word string) string {
 		before, _ := utf8.DecodeLastRuneInString(field[:i])
 		after, _ := utf8.DecodeRuneInString(field[end:])
 		if (!inWord(before) || isCJK(before)) && (!inWord(after) || isCJK(after)) {
-			return field[i:end]
+			return start + i
 		}
 		field = field[end:]
+		start += end
 	}
-	return ""
+	return -1
 }
 func (s *session) semanticNote() string {
 	if s.probability == nil {

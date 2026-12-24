@@ -334,17 +334,17 @@ func (r *cells) mark(style, hot, s string, words []string, max int) {
 		from, size := len(s), 0
 		matchStyle := hot
 		for _, w := range words {
-			if i := indexFold(bytesOf(s), w); i >= 0 && (i < from || i == from && len(w) > size) {
+			if i := indexFold(bytesOf(s), w); len(w) > 0 && i >= 0 && (i < from || i == from && len(w) > size) {
 				from, size = i, len(w)
 			}
 		}
 		for _, w := range r.fuzzy {
-			if i := indexFold(bytesOf(s), w); i >= 0 && i < from {
+			if i := tokenOffset(s, w); i >= 0 && i < from {
 				from, size, matchStyle = i, len(w), fuzzyStyle
 			}
 		}
 		if from > 0 {
-			if w := width(s[:from]); w > end-r.at || size > 0 && w == end-r.at {
+			if n, w := clip(s[:from], end-r.at); n < from || size > 0 && w == end-r.at {
 				r.put(style, s, end-r.at)
 				return
 			}

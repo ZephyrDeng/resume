@@ -132,10 +132,24 @@ var readers = map[string]struct {
 	}},
 }
 
+// Also accept non-minified records without treating arbitrary spaced
+// output payloads as messages.
+var spacedRecords = func() map[string][]string {
+	m := map[string][]string{}
+	for name, rd := range readers {
+		for _, w := range rd.wanted {
+			if v := strings.Replace(w, "\":\"", "\": \"", 1); v != w {
+				m[name] = append(m[name], v)
+			}
+		}
+	}
+	return m
+}()
+
 func parse(agent, file string) (*parsed, error) {
 	rd, s := readers[agent], &parsed{}
 	return s, eachLine(file, func(line []byte) {
-		if agent == "codex" && s.id != "" && len(line) < 128<<10 && bytes.Contains(line, []byte("function_call")) {
+		if agent == "codex" && s.id != "" && len(line) < 128<<10 && bytes.Contains(line, []byte(`"function_call"`)) {
 			var c struct {
 				Type    string
 				Payload toolPart
@@ -146,9 +160,15 @@ func parse(agent, file string) (*parsed, error) {
 			}
 		}
 		for _, w := range rd.wanted {
-			if bytes.Contains(line, []byte(w)) || bytes.Contains(line, []byte(`": "`)) {
+			if bytes.Contains(line, []byte(w)) {
 				s.add(line, rd.read)
-				break
+				return
+			}
+		}
+		for _, w := range spacedRecords[agent] {
+			if bytes.Contains(line, []byte(w)) {
+				s.add(line, rd.read)
+				return
 			}
 		}
 	})

@@ -148,7 +148,7 @@ func cli(args []string) error {
 	case "-o":
 		return openAll(r.x, words, live, true)
 	case "--show":
-		text, err := show(r.x, words[0], parseQuery(strings.Join(words[1:], " "), time.Now()).text, live)
+		text, err := show(r.x, words[0], strings.Join(words[1:], " "), live)
 		if err == nil {
 			fmt.Println(text)
 		}

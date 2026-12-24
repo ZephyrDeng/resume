@@ -74,7 +74,21 @@ func parseGrok(file string) (*parsed, error) {
 	open := false   // 最后一句还没说完
 	err := eachLine(file, func(line []byte) {
 		if !bytes.Contains(line, []byte("message_chunk")) && !bytes.Contains(line, []byte("rewind_marker")) {
-			open = open && !bytes.Contains(line, []byte(`"tool_call"`)) // 中间去调了工具，就是另一句了
+			if bytes.Contains(line, []byte(`"tool_call"`)) {
+				open = false
+				var call struct {
+					Params struct {
+						SessionID string
+						Update    struct {
+							SessionUpdate, Kind string
+							RawInput            json.RawMessage
+						}
+					}
+				}
+				if len(line) < 128<<10 && decode(line, &call) && call.Params.Update.SessionUpdate == "tool_call" && (call.Params.SessionID == "" || call.Params.SessionID == s.id) {
+					s.call(call.Params.Update.Kind, call.Params.Update.RawInput)
+				}
+			} // 中间去调了工具，就是另一句了
 			return
 		}
 		var d struct {
@@ -230,8 +244,8 @@ func parseVSCode(file string) (*parsed, error) {
 			Timestamp float64
 			Message   struct{ Text string }
 			Response  []struct {
-				Kind  string
-				Value json.RawMessage
+				Kind, ToolID string
+				Value        json.RawMessage
 			}
 			ContentReferences []struct {
 				Reference struct{ URI struct{ FsPath string } }
@@ -256,6 +270,9 @@ func parseVSCode(file string) (*parsed, error) {
 		var reply strings.Builder // 一次回复被文件链接、工具调用切成很多段，正文是没有 kind 的那些
 		for _, p := range r.Response {
 			var text string
+			if p.Kind == "toolInvocationSerialized" {
+				s.call(p.ToolID, nil)
+			}
 			if p.Kind == "" && json.Unmarshal(p.Value, &text) == nil {
 				reply.WriteString(text)
 			}
@@ -373,9 +390,10 @@ func parseKimi(file string) (*parsed, error) {
 			Time    float64
 			Count   int
 			Message struct {
-				Role    string
-				Content json.RawMessage
-				Origin  struct{ Kind, Phase, Trigger, SkillName, SkillArgs, PluginID, CommandName, CommandArgs string }
+				Role      string
+				Content   json.RawMessage
+				ToolCalls json.RawMessage `json:"tool_calls"`
+				Origin    struct{ Kind, Phase, Trigger, SkillName, SkillArgs, PluginID, CommandName, CommandArgs string }
 			}
 			Event struct {
 				Type, StepUUID string
@@ -411,6 +429,9 @@ func parseKimi(file string) (*parsed, error) {
 			}
 			if o := m.Origin; (o.Kind == "skill_activation" || o.Kind == "plugin_command") && o.Trigger != "user-slash" {
 				return
+			}
+			if m.Role == "assistant" {
+				s.parts(m.ToolCalls, "openai")
 			}
 			said = append(said, draft{role: m.Role, text: text, key: m.Origin.Kind, at: at})
 		case "context.append_loop_event":
