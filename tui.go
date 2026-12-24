@@ -33,12 +33,13 @@ type group struct {
 }
 
 type ui struct {
-	scr   *screen
-	post  chan func()
-	raw   *index // 磁盘上的索引
-	x     *index // 加上没有会话的工作树
-	trees *checkouts
-	live  map[string]running
+	suggest *completions
+	scr     *screen
+	post    chan func()
+	raw     *index // 磁盘上的索引
+	x       *index // 加上没有会话的工作树
+	trees   *checkouts
+	live    map[string]running
 
 	input []rune
 	cur   int
@@ -90,6 +91,7 @@ func pick(x *index, q string) error {
 	u := &ui{theme: terminalTheme(), scr: scr, post: make(chan func(), 64), input: []rune(q), cur: len([]rune(q)), limit: 200,
 		marked: map[string]*session{}, notes: map[string]string{}, present: map[string]bool{}, stop: func() {}}
 	err = u.run(x)
+	u.closeSuggestions()
 	u.stop()
 	scr.close()
 	if err != nil {
@@ -362,6 +364,9 @@ func (u *ui) rerank(q string, wait time.Duration) {
 
 // 改了输入框里的字
 func (u *ui) edited() {
+	if u.suggest != nil {
+		u.startSuggestions()
+	}
 	u.stop()
 	u.found, u.local, u.asked, u.note = nil, nil, false, ""
 	u.sel, u.top, u.scroll, u.touched, u.limit = 0, 0, 0, false, 200
@@ -387,6 +392,9 @@ func (u *ui) show(view int, in *group) {
 }
 
 func (u *ui) key(e event) {
+	if u.suggestionKey(e.key) {
+		return
+	}
 	word := func() int { // 光标前一个词的开头
 		i := u.cur
 		for i > 0 && unicode.IsSpace(u.input[i-1]) {
@@ -716,6 +724,14 @@ func (u *ui) prompt(w int) string {
 
 func (u *ui) chips(w int) string {
 	r, now := u.cell(), u.agent()
+	if s := u.suggest; s != nil {
+		if len(s.options) > 0 {
+			r.put(accent, fmt.Sprintf("Tab 接受 · ↑↓ %d/%d ", s.at+1, len(s.options)), w)
+			r.put("1", s.options[s.at], w-r.at)
+		}
+		r.put(dim, "  "+s.status+"  Esc 取消", w-r.at)
+		return r.String()
+	}
 	chip := func(name, label, color string) {
 		if r.at+width(label)+1 >= w {
 			return
@@ -890,7 +906,7 @@ func since(ms int64) string {
 
 func (u *ui) help(w int) string {
 	r := u.cell()
-	keys := [][2]string{{"回车", "恢复"}}
+	keys := [][2]string{{"回车", "恢复"}, {"^Y", "联想"}}
 	if u.view == 1 {
 		keys[0][1] = "看里面的会话"
 	}
