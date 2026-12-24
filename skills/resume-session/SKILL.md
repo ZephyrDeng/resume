@@ -32,8 +32,8 @@ description: 用 resume CLI 找回本机过去的 Claude Code / Codex / pi / Ant
 ```bash
 resume --json 登录 白屏          # 前 20 条，最像的在前
 resume --json                    # 最近的会话
-resume --json shop 登录          # 项目名、分支、目录都能当关键词
-resume --json agent:codex dir:shop 'date:<7d' 登录   # 筛选条件；< 和 > 要加引号
+resume --json wiki 登录          # 项目名、分支、目录都能当关键词
+resume --json agent:codex dir:wiki 'date:<7d' 登录   # 筛选条件；< 和 > 要加引号
 ```
 
 返回 JSON 数组，没有结果是 `[]`：

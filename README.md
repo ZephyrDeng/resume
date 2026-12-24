@@ -6,7 +6,7 @@ Find any past coding-agent session on your machine by keyword, and continue it i
 
 ```bash
 resume                      # recent sessions
-resume checkout flaky test  # matches titles, paths, branches and the conversation itself
+resume login blank screen   # matches titles, paths, branches and the conversation itself
 ```
 
 In a terminal this opens a picker: Enter resumes the session right there. Agents and scripts use `--json` and never see the picker.
