@@ -27,13 +27,15 @@ date:today  yesterday  week  month  <2d  >1w（单位 m h d w mo y）
 给 agent 和脚本用，不会打开选择器：
 resume --json [关键词…]   前 20 条结果，输出 JSON 数组；没有结果是 []
 resume --show <id> [关键词…]  一个会话的目录、分支、恢复方式、命中原文、最近几句
-resume --rename [apply|new|watch]  重命名本机 Rex 会话和窗口，按项目归并（默认预览）
-resume --images [--json] [--ocr] [--describe] [--semantic] [--similar FILE] [关键词…]
+resume --rename [apply|new|watch]  默认预览 Rex，apply --rename-only 只改名，--terminal 指定终端
+resume --rename --help    终端、迁移、清理检查及 tmux 接管选项
+resume --images [--session ID] [--refresh] [--json] [--ocr] [--describe] [--semantic] [--similar FILE] [关键词…]
 resume --update [check|rollback]  更新独立安装或检查版本、回滚
 resume --completion bash|zsh|fish
 resume --saved list|save|edit|delete|run [名称] [条件…|--json]
 resume --skill            打印内置的 agent skill（SKILL.md）
 
+选择器中 Ctrl-Y 开启联想，↑↓ 选择，Tab 接受，Esc 取消。普通 Tab 多选。
 输出被重定向时直接打印前 20 条；要搜以 - 开头的词，前面加 --`
 
 //go:embed skills/resume-session/SKILL.md

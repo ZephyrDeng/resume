@@ -34,14 +34,17 @@ func TestChoiceEvidence(t *testing.T) {
 	}
 }
 func TestBadgesAndGraphemes(t *testing.T) {
-	seen := map[string]bool{}
+	marks := map[string]string{"codex": ">_ codex", "pi": "\u286f\u28a3 pi"}
 	for _, a := range agents {
-		b := badges[a.name]
-		if b.plain == "" || seen[b.plain] || seen[b.glyph] || width(b.glyph) > 2 {
-			t.Fatal(a.name, b)
+		b, ok := badges[a.name]
+		want := first(marks[a.name], a.name)
+		if !ok || (theme{}).badge(a.name) != want || width(b.glyph) > 2 || b.light == 0 {
+			t.Fatal(a.name)
 		}
-		seen[b.plain] = true
-		seen[b.glyph] = true
+		plain := (theme{ascii: true}).badge(a.name)
+		if plain != a.name && plain != ">_ codex" {
+			t.Fatal(plain)
+		}
 	}
 	if width("你好👩‍💻é") != 7 {
 		t.Fatal(width("你好👩‍💻é"))
