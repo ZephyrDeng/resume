@@ -12,17 +12,35 @@ resume 结账页 白屏      # 匹配标题、路径、分支和对话正文
 在终端里会打开选择器，回车就在当前终端恢复。agent 和脚本用 `--json`，不会遇到选择器。
 
 - 单个二进制，没有后台服务，不用装别的，支持 macOS 和 Linux。
-- 快：在 1.9 万个会话里搜一次不到 40 ms，刚产生的会话也算在内。见 [Benchmark](#benchmark)。
+- [同机基准](docs/validation.md)覆盖 19,195 个会话，包含索引检查和进程启动。
 - 搜索和整理默认在本机完成。启用 [Jev 重排](#可选jev-重排) 或[模型命名](#整理本机-rex-窗口)可能把文本发给服务商。
 - 记错或拼错个别词也能找到，支持中文、日文和韩文。
 
 ## 安装
 
 ```bash
-mkdir -p ~/.local/bin && curl -fsSL "https://github.com/ZephyrDeng/resume/releases/latest/download/resume_$(uname -s)_$(uname -m).tar.gz" | tar -xz -C ~/.local/bin resume
+(
+  set -eu
+  tmp=$(mktemp -d)
+  cd "$tmp"
+  base=https://github.com/ZephyrDeng/resume/releases/latest/download
+  file="resume_$(uname -s)_$(uname -m).tar.gz"
+  curl -qfsSL --proto '=https' "$base/checksums.txt" -o checksums.txt
+  curl -qfsSL --proto '=https' "$base/$file" -o "$file"
+  awk -v name="$file" '$2 == name {print $1 "  " name}' checksums.txt > expected
+  if command -v sha256sum >/dev/null; then sha256sum -c expected; else shasum -a 256 -c expected; fi
+  tar -xzf "$file" resume
+  mkdir -p "$HOME/.local/bin"
+  install -m 755 resume "$HOME/.local/bin/resume"
+  "$HOME/.local/bin/resume" --version
+)
 ```
 
-确认 `~/.local/bin` 在 `PATH` 里。更新时再运行一次即可。装了 Go 的话，也可以用 `go install github.com/ZephyrDeng/resume@latest`。
+把 `~/.local/bin` 加入 `PATH`。也可以用 `go install github.com/ZephyrDeng/resume@latest`，之后继续用原安装方式升级。
+
+**更新独立安装**  用 `resume --update check` 查看本机与 GitHub 最新稳定版，`resume --update` 安装新版，`resume --update rollback` 恢复保留的上一版。只管理用户拥有且可写、没有符号链接的 `~/.local/bin/resume` 稳定版。包管理器安装请用原工具升级。显式设置 `RESUME_AUTO_UPDATE=1` 后，普通搜索会在后台每天最多检查并更新一次，回滚前请关闭该选项。默认不检查。
+
+更新器通过 HTTPS 拉取官方发布文件，校验 GitHub API 中两个文件的 SHA-256 摘要、`checksums.txt`、Go 模块、版本及平台，再做同目录原子替换。初次安装脚本仅核对校验和。这些信息来自同一个 GitHub 仓库，无法防范发布者账户失陷，也不提供独立签名。
 
 macOS 版没有做苹果公证。用上面的命令安装不受影响；用浏览器下载的会被拦下，先运行 `xattr -d com.apple.quarantine resume`。
 
@@ -37,12 +55,17 @@ macOS 版没有做苹果公证。用上面的命令安装不受影响；用浏�
 | 回车 | 在当前终端恢复；会话正在跑就切过去 |
 | Ctrl-O | 在新窗口或标签页恢复 |
 | Tab | 多选，再按回车，每个会话各开一个窗口 |
+| Ctrl-Y | 进入联想，↑↓ 选择，Tab 接受，Esc 取消 |
 | Ctrl-T | 会话 / 工作树 |
 | Shift-Tab | 换下一种 agent |
 | Ctrl-R | [Jev 重排](#可选jev-重排)，配置后可用 |
 | Shift-↑ Shift-↓ | 滚动预览 |
 
 标签页、agent、每一行都可以用鼠标点。标记 `●` 是正在跑，`▪` 是已归档，`✗` 是目录已删。
+
+标题、路径、分支、命中片段和最近对话里会突出关键词。下划线和「近似」栏显示输入词与命中原词，语义栏单独标出 Jev 分数。设置 `RESUME_JEV_EVIDENCE=1` 后会再让 Jev 从已提供的原文中选一句，可能增加用量。只有能在同一候选原文里核对的片段才会显示为引文。概率只用于排序。
+
+[深色](docs/screens/normal.png) · [浅色](docs/screens/light.png) · [无色](docs/screens/plain.png) · [标识来源与许可](docs/identity.md)。支持 `NO_COLOR` 和 `RESUME_ASCII=1`。无可靠授权或无法在一行内忠实呈现的标识仅显示名称。
 
 ### 筛选条件
 
@@ -51,8 +74,43 @@ macOS 版没有做苹果公证。用上面的命令安装不受影响；用浏�
 ```text
 agent:claude,codex   -agent:pi    agent:!pi       名字可以只写开头
 dir:backend          dir:backend,!test            目录路径里的文字
+branch:fix/login     branch:feat,!wip
+tool:bash            type:tool git checkout
 date:today  yesterday  week  month  <2d  >1w      单位 m h d w mo y
 ```
+
+`branch:` 对已记录的分支做不分大小写的子串匹配。`tool:bash 登录` 在有匹配调用的会话里搜「登录」，`type:tool git checkout` 只查操作字段，同一会话内可跨调用匹配。工具输出不会进入该字段。每个会话最多记录 32 KiB 工具名及经过筛选的命令、路径等参数。脱敏可能遗漏，分享摘录前请复查。升级后首次运行会自动重建文字索引。
+
+### 补全、联想与收藏
+
+```bash
+source <(resume --completion bash)
+source <(resume --completion zsh)    # after compinit
+resume --completion fish | source
+
+resume --saved save fixes agent:codex branch:fix date:today
+resume --saved list
+resume --saved edit fixes branch:fix date:week
+resume --saved run fixes --json
+resume --saved delete fixes
+```
+
+按当前 shell 选择一条补全命令，生成的静态脚本不扫描历史。只有显式收藏才把条件写到 `~/.local/share/resume/searches.json`。不保存搜索结果。重跑时使用最新索引，重新解析相对日期。
+
+选择器按 Ctrl-Y 会从收藏、索引词典、项目、分支和常用条件生成建议，按 Tab 才填入。平时 Tab 仍然多选。可选 `RESUME_SUGGEST=gemma4` 使用本机 Ollama 的 `gemma4:e4b` 补全当前输入，或设为 `jev` 让已配置的 Jev 按当前输入给内置候选排序。联想请求不附带本地词典或收藏。启用 Jev 后，当前输入可能出机并产生费用。常规 Jev 搜索重排另按下文设置发送摘录。
+
+### 图片搜索
+
+```bash
+resume --images --json --session 019a
+resume --images --ocr invoice
+resume --images --similar ./example.png
+resume --images --describe --semantic "flowchart"
+```
+
+独立扫描只在 `--images` 下运行。按本机引用、来源、哈希、文字或描述查找，最多列出 200 个附件位置。缺失或远程引用只显示占位。可用图片保留来源会话、消息、文件与位置。用 `--refresh` 重新扫描。独立缓存位于 `~/.cache/resume/images/`，含可搜索的 OCR 和描述，可删除。
+
+`--similar` 比较画面结构和平均颜色。`--ocr` 需要 Tesseract 及语言包，例如 `RESUME_OCR_LANG=chi_sim+eng`。`--describe` 显式请求本机 Ollama 的 Gemma 4 生成描述，`--semantic` 用本机 `embeddinggemma` 比较描述或 OCR 与查询的向量。不会自动下载模型，也不上传图片。详见[格式与限制](docs/sources.md)。
 
 ## 支持的 agent
 
@@ -125,7 +183,15 @@ resume --rename watch --model haiku   # 可选，异步补名
 
 `new` 输出完整会话 ID，在 Git 仓库外用 `--name` 指定会话名。
 
-先看预览。两个小写英文单词用短横线连接的会话名可能被当成随机名。工具会保护 `new` 时明确指定的名称和观察到的手动修改。工作树按 Git 主仓路径分组，跨项目或归属不明的会话保持原状。仅迁移空闲会话的窗口，优先迁入忙碌、窗口较多的同项目会话。已运行进程的 `REX_SESSION` 保留旧值。本轮迁空的源会话经核对无窗口和独立分屏后才会删除。Rex 的检查和删除分两步进行，请避免在清理期间向源会话添加窗口。
+**只改名** 时先用 `resume --rename --rename-only` 预览，再执行 `resume --rename apply --rename-only`，完全跳过迁移及清理。默认 Rex 会改名、把空闲来源的窗口迁到同一主仓的优先目标，并检查迁空的来源。可分别用 `--labels=false`、`--move=false`、`--cleanup=false` 关闭。迁移前核对版本、目标和各分屏的进程、目录及忙闲。既有进程的 `REX_SESSION` 不会改变。Rex 1.0.1 缺少带条件的原子删除，即便空会话也保留，明确报告原因。独立分屏始终保留。
+
+执行报告逐项列出原名、新名、迁移来源与目标。只把收到确认且独立读回一致的操作计入成功，部分成功或无法确认时会报错。零变更按原因汇总，`--verbose` 列出各 ID。保护用 `new` 显式命名和观察到的手动修改。首次见到的两个小写英文单词以短横线相连的名称仍可能被识别为 Rex 随机名，请先检查预览。
+
+### 其他终端
+
+`resume --rename --terminal wezterm` 预览，`resume --rename apply --terminal wezterm` 执行。也支持 `watch`。可选 `tmux`、`kitty`、`ghostty`、`iterm2`、`terminal`，仅改项目标题，不迁移或清理。tmux 要显式加 `--take-over-tmux`，改名会关闭原生自动命名。kitty 依赖用户已有的远程控制授权。macOS 需要相应自动化权限，iTerm2 需要 Python API。不会自动开启权限。见[验证范围](docs/validation.md)。
+
+### Rex 命名选项
 
 优先复用原生会话名和终端标题，缺少标题时用关键词、项目名或 agent 名。只有显式加 `--model haiku` 或 `--model pi:提供方/模型ID` 才会推理，预览也可能产生费用。每批向所选 CLI 发送最多 12 条已核对的 8–180 字单行请求，筛查可能遗漏敏感信息。单次命令等待一批结果，超时 20 秒。监听时先执行本地整理，模型返回后重新核对窗口、标签和请求。执行时把标签及请求摘要写入 `~/.local/state/rex-rename/labels.json`，预览不保存结果。
 
@@ -218,7 +284,7 @@ go run ./bench -dir /tmp/bench -fr "$(which fr)"
 ## 边界
 
 - 同一个目录里同时跑着两个同种 agent 的会话，又都看不出 id 时，两个都不会标成正在跑。
-- 只能搜到你输入的话和 agent 的回复。工具输出、注入的上下文、子 agent、无头调用（`claude -p`、`codex exec`）都不收录。
+- 普通文字搜索不收录工具输出。独立工具字段和图片索引只支持[已识别的格式](docs/sources.md)。
 - 各家的会话格式没有公开文档，agent 升级后可能变化。
 
 ## 开发

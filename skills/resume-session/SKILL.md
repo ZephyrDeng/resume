@@ -1,6 +1,6 @@
 ---
 name: resume-session
-description: 用 resume CLI 找回本机过去的 Claude Code / Codex / pi / Antigravity（agy）/ Cursor / Copilot 等 14 种编程 agent 的会话，说明当时做了什么，或在原来的工作树里重新打开。用户说「找一下之前那个会话」「上次做 X 的 session」「恢复那个 worktree」「接着之前的聊」，或需要从历史对话里查当时的结论时使用。也用于预览、执行或持续监听本机 Rex 窗口命名与项目归并，以及创建具名窗口。Find or reopen local coding sessions and organize local Rex windows.
+description: 用 resume CLI 找回本机过去的 Claude Code / Codex / pi / Antigravity（agy）/ Cursor / Copilot 等 14 种编程 agent 的会话，说明当时做了什么，或在原来的工作树里重新打开。用户说「找一下之前那个会话」「上次做 X 的 session」「恢复那个 worktree」「接着之前的聊」，或需要从历史对话里查当时的结论时使用。也用于预览、执行或持续监听本机 Rex 窗口命名与项目归并，以及创建具名窗口。也可搜索工具调用和附件，按分支筛选，重跑用户收藏，或只改终端标题。Find or reopen local coding sessions and organize terminal titles.
 ---
 
 # resume-session
@@ -8,7 +8,21 @@ description: 用 resume CLI 找回本机过去的 Claude Code / Codex / pi / Ant
 先确认 `command -v resume` 有输出；没有就把安装命令给用户，并提醒 `~/.local/bin` 要在 `PATH` 里：
 
 ```bash
-mkdir -p ~/.local/bin && curl -fsSL "https://github.com/ZephyrDeng/resume/releases/latest/download/resume_$(uname -s)_$(uname -m).tar.gz" | tar -xz -C ~/.local/bin resume
+(
+  set -eu
+  tmp=$(mktemp -d)
+  cd "$tmp"
+  base=https://github.com/ZephyrDeng/resume/releases/latest/download
+  file="resume_$(uname -s)_$(uname -m).tar.gz"
+  curl -qfsSL --proto '=https' "$base/checksums.txt" -o checksums.txt
+  curl -qfsSL --proto '=https' "$base/$file" -o "$file"
+  awk -v name="$file" '$2 == name {print $1 "  " name}' checksums.txt > expected
+  if command -v sha256sum >/dev/null; then sha256sum -c expected; else shasum -a 256 -c expected; fi
+  tar -xzf "$file" resume
+  mkdir -p "$HOME/.local/bin"
+  install -m 755 resume "$HOME/.local/bin/resume"
+  "$HOME/.local/bin/resume" --version
+)
 ```
 
 搜索和恢复时带 `--json`、`--show` 或 `-o`。只写 `resume 关键词` 在终端里会打开等人按键的选择器，你会卡住。
@@ -40,6 +54,13 @@ resume --json agent:codex dir:shop 'date:<7d' 登录   # 筛选条件；< 和 > 
 - 首次运行要建索引，可能要一分钟。
 - 报「写不了索引」说明沙箱不让写 `~/.cache/resume` 和 `~/.local/share/resume`，申请放行后重试。
 
+### 分支、调用、图片和收藏
+
+- `resume --json branch:fix,!wip tool:bash 登录` 筛选分支与调用后搜正文。`resume --json type:tool git checkout` 只匹配调用名和筛查后的操作参数。标为 `tool call` 的摘录不能证明执行成功。工具输出不在该索引中。
+- `resume --images --json --session ID前缀` 查图片引用。根据 `available`、`session_id`、`message_id`、`file`、`position` 定位，不能给缺图编造内容。用户指定样图时可用 `--similar 文件`。只在用户要求时用本机 `--ocr`、`--describe` 或 `--semantic`，不自动下载模型或上传图片。
+- `resume --saved list` 和 `resume --saved run 名称 --json` 选择并重跑条件。只按用户要求 `save 名称 查询`、`edit 名称 查询` 或 `delete 名称`，不会保存结果快照。选择器 Ctrl-Y 打开联想，Tab 接受。
+- `resume --completion bash|zsh|fish` 输出静态脚本。`resume --update check` 访问 GitHub，`resume --update` 更新独立安装，`resume --update rollback` 回滚。只有用户要求更新时才改动可执行文件。
+
 ## 2. 确认
 
 标题和摘录分不清时，看候选的详情：
@@ -65,6 +86,11 @@ resume -o <id> [<id>…]           # 在新的终端窗口恢复；已经在跑�
 它会改动本机：目录已删时执行 `git worktree add` 重建，归档的会话会拷回原位置。所以只在用户要求打开时运行。
 
 支持 Rex、tmux、Ghostty、iTerm2、Terminal、WezTerm、kitty。在别的终端里它会报错并且什么都不改，这时让用户自己在终端运行 `resume <id>`，回车恢复。不要在你的 shell 里直接启动 `claude --resume` 之类的命令，它们需要交互终端。
+
+## 终端改名
+
+- 只要改名时用 `resume --rename --rename-only` 预览，授权执行时用 `resume --rename apply --rename-only`。默认选择 Rex，其他终端加 `--terminal tmux|wezterm|kitty|ghostty|iterm2|terminal`。无法确认归属或手工标题时保留原状。不要自动开启终端权限。tmux 只有在用户同意关闭原生自动命名时才加 `--take-over-tmux`。
+- Rex 默认允许迁移空闲窗口并检查迁空的来源。可用 `--move=false`、`--labels=false`、`--cleanup=false` 单独关闭对应步骤。目前 Rex 不提供原子条件删除，会报告保留原因。仅按 `confirmed` 统计完成项，`unconfirmed` 需要核对，不可把重试预览当作变更历史。
 
 ## 整理本机 Rex
 
