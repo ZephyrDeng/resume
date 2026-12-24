@@ -84,7 +84,17 @@ func readAttachments(ctx context.Context, u unit, emit emitAttachment) error {
 	case "agy":
 		return agyPictures(ctx, u.file, emit)
 	case "fx":
-		sid = filepath.Base(filepath.Dir(file))
+		var info struct {
+			ID    string
+			Child bool `json:"subagent_child"`
+		}
+		if err := readJSON(filepath.Dir(file)+"/session.json", &info); err != nil {
+			return err
+		}
+		if info.Child {
+			return nil
+		}
+		sid = first(info.ID, filepath.Base(filepath.Dir(file)))
 	case "crush", "cursor", "opencode", "hermes":
 		return dbPictures(ctx, u, emit)
 	case "copilot-vscode":
@@ -119,7 +129,16 @@ func readAttachments(ctx context.Context, u unit, emit emitAttachment) error {
 		if filepath.Base(file) == "CURRENT" {
 			return nil
 		}
-		sid = filepath.Base(filepath.Dir(file))
+		var info struct {
+			SessionID   string `json:"session_id"`
+			Environment struct {
+				Dir string `json:"working_directory"`
+			}
+		}
+		if err := readJSON(file, &info); err != nil {
+			return err
+		}
+		sid, cwd = first(info.SessionID, filepath.Base(filepath.Dir(file))), info.Environment.Dir
 		file = filepath.Dir(file) + "/messages.jsonl"
 	}
 	f, e := os.Open(file)
@@ -218,7 +237,7 @@ func readAttachments(ctx context.Context, u unit, emit emitAttachment) error {
 			}
 		case "grok":
 			p := child(child(row, "params"), "update")
-			if get(p, "sessionUpdate") == "user_message_chunk" {
+			if get(p, "sessionUpdate") == "user_message_chunk" && child(p, "_meta")["hideFromScrollback"] != true && first(get(child(row, "params"), "sessionId"), sid) == sid {
 				imageParts(r, []any{p["content"]}, cwd, emit)
 			}
 		case "copilot":
@@ -227,7 +246,7 @@ func readAttachments(ctx context.Context, u unit, emit emitAttachment) error {
 				sid = first(get(d, "sessionId"), sid)
 				cwd = get(child(d, "context"), "cwd")
 			}
-			if typ == "user.message" && get(d, "agentId") == "" {
+			if typ == "user.message" && get(d, "agentId")+get(row, "agentId")+get(d, "parentToolCallId") == "" {
 				imageParts(r, d["attachments"], cwd, emit)
 			}
 		case "kimi", "vibe":
@@ -251,7 +270,10 @@ func readAttachments(ctx context.Context, u unit, emit emitAttachment) error {
 }
 
 func dbPictures(ctx context.Context, u unit, emit emitAttachment) error {
-	file, sid, _ := strings.Cut(u.file, "#")
+	file, sid := u.file, ""
+	if i := strings.LastIndexByte(file, '#'); i >= 0 && u.agent != "cursor" {
+		file, sid = file[:i], file[i+1:]
+	}
 	if u.agent == "cursor" {
 		sid = filepath.Base(filepath.Dir(file))
 	}

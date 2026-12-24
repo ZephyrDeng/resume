@@ -153,6 +153,9 @@ func imageCommand(args []string) error {
 		fmt.Fprintf(os.Stderr, "Skipped %d unreadable or oversized image records/sources\n", s.warnings)
 	}
 	s.sort()
+	if s.semantic && len(s.results) == 0 {
+		fmt.Fprintln(os.Stderr, "No searchable OCR or descriptions. Run --images --ocr or --images --describe first.")
+	}
 	if s.asJSON {
 		if s.results == nil {
 			s.results = []attachment{}
@@ -160,7 +163,7 @@ func imageCommand(args []string) error {
 		return json.NewEncoder(os.Stdout).Encode(s.results)
 	}
 	for _, r := range s.results {
-		fmt.Printf("%s %q %q [%s %s %s] %q:%d %q %s %s %q\n", r.Agent, r.Session, r.Message, r.Source, r.Kind, r.MIME, r.File, r.Position, r.Path, r.Hash, r.Reason, cut(oneLine(r.Caption+" "+r.OCR), 200))
+		fmt.Printf("%s %q %q [%s %s %q] %q:%d %q %s %s %q\n", r.Agent, r.Session, r.Message, r.Source, r.Kind, r.MIME, r.File, r.Position, r.Path, r.Hash, r.Reason, cut(oneLine(r.Caption+" "+r.OCR), 200))
 	}
 	return nil
 }

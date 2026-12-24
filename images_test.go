@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"image"
 	"image/png"
@@ -67,5 +69,40 @@ func TestImageBoundsAndDistance(t *testing.T) {
 	b := picture{DHash: 2}
 	if a.similarity(a) != 1 || a.similarity(b) >= 1 || cosine([]float64{1}, []float64{1}) != 1 {
 		t.Fatal("similarity")
+	}
+}
+
+func TestOtherMediaFormats(t *testing.T) {
+	emptyHome(t)
+	put(t, "grok/s/summary.json", `{"info":{"id":"s"}}`)
+	put(t, "grok/s/updates.jsonl", `{"params":{"sessionId":"s","update":{"sessionUpdate":"user_message_chunk","content":{"type":"image","data":"Zg==","mimeType":"image/png"}}}}`)
+	put(t, "vibe/s/meta.json", `{"session_id":"s"}`)
+	put(t, "vibe/s/messages.jsonl", `{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,Zg=="}}]}`)
+	put(t, "kimi/s/agents/main/wire.jsonl", `{"type":"context.append_message","message":{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,Zg=="}}]}}`)
+	put(t, "copilot/s/events.jsonl", `{"type":"user.message","id":"m","data":{"attachments":[{"type":"blob","data":"Zg==","mimeType":"image/png"}]}}`)
+	put(t, "vscode/s.json", `{"sessionId":"s","requests":[{"requestId":"m","variableData":{"variables":[{"kind":"image","mimeType":"image/png","value":{"data":"Zg=="}}]}}]}`)
+	put(t, "fx/s/session.json", `{"id":"s"}`)
+	put(t, "fx/s/events.jsonl", `{"payload":{"turn":{"user":{"images":[{"snapshot_path":"images/s.bin","snapshot_sha256":"Zg==","media_type":"image/png"}]}}}}`)
+	putDB(t, "cursor/s/store.db", `CREATE TABLE blobs(data BLOB);INSERT INTO blobs VALUES('{"role":"user","content":[{"type":"image","data":"Zg=="}]}')`)
+	putDB(t, "hermes.db", `CREATE TABLE messages(id,session_id,role,content); INSERT INTO messages VALUES('m','s','user',?1),('x','foreign','user',?1)`, "\x00json:"+`[{"type":"image_url","image_url":{"url":"data:image/png;base64,Zg=="}}]`)
+	putDB(t, "crush.db", `CREATE TABLE messages(id,session_id,role,parts); INSERT INTO messages VALUES('m','s','user','[{"type":"binary","data":{"MIMEType":"image/png","Data":"Zg=="}}]')`)
+	putDB(t, "open.db", `CREATE TABLE message(id,data); CREATE TABLE part(session_id,message_id,data);INSERT INTO message VALUES('m','{"role":"user"}'); INSERT INTO part VALUES ('s','m','{"type":"file","mime":"image/png","url":"data:image/png;base64,Zg=="}')`)
+	field := func(n uint64, b []byte) []byte {
+		return append(binary.AppendUvarint(binary.AppendUvarint(nil, n<<3|2), uint64(len(b))), b...)
+	}
+	putDB(t, ".gemini/antigravity-cli/conversations/s.db", `CREATE TABLE steps(idx,step_payload,step_type,status);INSERT INTO steps VALUES(3,?1,14,3)`, field(19, field(5, field(1, []byte("Zg==")))))
+	for agent, file := range map[string]string{"grok": "grok/s/updates.jsonl", "kimi": "kimi/s/state.json", "vibe": "vibe/s/meta.json", "copilot": "copilot/s/events.jsonl", "copilot-vscode": "vscode/s.json", "fx": "fx/s/events.jsonl", "cursor": "cursor/s/store.db", "crush": "crush.db#s", "opencode": "open.db#s", "hermes": "hermes.db#s", "agy": ".gemini/antigravity-cli/conversations/s.db"} {
+		t.Run(agent, func(t *testing.T) {
+			n := 0
+			err := readAttachments(context.Background(), unit{agent: agent, file: home + "/" + file}, func(a attachment, data string) {
+				n++
+				if a.Session != "s" || a.Message == "" || a.Source != "user" || !strings.HasSuffix(data, "Zg==") {
+					t.Fatal(a, data)
+				}
+			})
+			if n != 1 || err != nil {
+				t.Fatal(n, err)
+			}
+		})
 	}
 }
