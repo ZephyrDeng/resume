@@ -106,3 +106,51 @@ func TestOtherMediaFormats(t *testing.T) {
 		})
 	}
 }
+
+func TestOptInVisionCLI(t *testing.T) {
+	w := newWorld(t)
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 10, 10))); err != nil {
+		t.Fatal(err)
+	}
+	b64 := base64.StdEncoding.EncodeToString(buf.Bytes())
+	w.write(w.home+"/.claude/projects/x/"+id(34)+".jsonl", jsonl(M{"type": "user", "sessionId": id(34), "uuid": "a", "message": M{"content": []M{{"type": "image", "source": M{"data": b64}}, {"type": "image", "source": M{"data": b64}}}}}))
+	bin := w.home + "/mock/curl"
+	w.write(bin, `#!/bin/sh
+for last do :;done
+cat >>"$HOME/payload"
+echo "$last" >>"$HOME/log"
+case "$last" in
+http://127.0.0.1:11434/api/generate) echo '{"response":"red cube"}';;
+http://127.0.0.1:11434/api/embed) echo '{"embeddings":[[1,0]]}';;
+*) exit 1;;
+esac
+`)
+	if err := os.Chmod(bin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	w.env = append(w.env, "PATH="+w.home+"/mock:/bin:/usr/bin")
+	args := []string{"--images", "--json", "--session", id(34)}
+	if got := w.run(args...); got.code != 0 || strings.Count(got.stdout, `"available":true`) != 2 {
+		t.Fatal(got)
+	}
+	if _, e := os.Stat(w.home + "/log"); !os.IsNotExist(e) {
+		t.Fatal("implicit request")
+	}
+	res := w.run(append(args, "--describe", "--semantic", "block")...)
+	if res.code != 0 || strings.Count(res.stdout, `"similarity":1`) != 2 || strings.Contains(res.stdout, b64) {
+		t.Fatal(res)
+	}
+	got := w.run(append(args, "cube")...)
+	if strings.Count(got.stdout, `"description":"red cube"`) != 2 {
+		t.Fatal(got)
+	}
+	l, _ := os.ReadFile(w.home + "/log")
+	if strings.Count(string(l), "generate") != 1 || strings.Count(string(l), "embed") != 2 {
+		t.Fatal(string(l))
+	}
+	raw, _ := os.ReadFile(w.home + "/payload")
+	if !bytes.Contains(raw, []byte(localGemma)) || !bytes.Contains(raw, []byte("embeddinggemma")) || bytes.Count(raw, []byte(b64)) != 1 {
+		t.Fatal("invalid local request")
+	}
+}
