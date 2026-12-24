@@ -25,11 +25,12 @@ type event struct {
 }
 
 type screen struct {
-	w, h   int
-	last   []string
-	old    *term.State
-	events chan event
-	resize chan os.Signal
+	queryIcons, kitty bool
+	w, h              int
+	last              []string
+	old               *term.State
+	events            chan event
+	resize            chan os.Signal
 }
 
 func openScreen() (*screen, error) {
@@ -68,6 +69,9 @@ func (s *screen) draw(lines []string, x, y int) {
 			l = lines[i]
 		}
 		if i >= len(s.last) || s.last[i] != l {
+			if s.kitty {
+				fmt.Fprintf(&out, "\x1b_Ga=d,d=y,y=%d,q=2\x1b\\", i+1)
+			}
 			fmt.Fprintf(&out, "\x1b[%d;1H\x1b[0m\x1b[K%s", i+1, l)
 		}
 	}
@@ -147,6 +151,8 @@ func parseKey(b []byte) (e event, n int) {
 			}
 			if v, ok := bytes.CutPrefix(b[:end], []byte("\x1b]11;")); ok {
 				e = event{key: "background", text: string(v)}
+			} else if string(b[:end]) == "\x1b_Gi=5471;OK" {
+				e = event{key: "kitty"}
 			}
 			return e, end + size
 		case '[', 'O':

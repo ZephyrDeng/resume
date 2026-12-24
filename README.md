@@ -66,7 +66,7 @@ Tabs, agents and rows can be clicked. Mark `●` is running, `▪` archived, `�
 
 Exact matches light up in titles, paths, branches, excerpts and previews. Underlines and a typed → original pair explain spelling matches. Jev scores have a separate label. With `RESUME_JEV_EVIDENCE=1`, an extra question can select a passage from the supplied text at additional token cost. Only quotes verified in the same candidate are shown. Probabilities alone carry no citation.
 
-[Dark](docs/screens/normal.png) · [Light](docs/screens/light.png) · [Monochrome](docs/screens/plain.png) · [Mark sources and licenses](docs/identity.md). Use `NO_COLOR` or `RESUME_ASCII=1`. Labels use names alone where rights or a faithful one-row mark are unclear.
+[Dark](docs/screens/normal.png) · [Light](docs/screens/light.png) · [Monochrome](docs/screens/plain.png) · [Mark sources and licenses](docs/identity.md). The filter bar, list and preview show bundled icons for all 14 agents in Rex, Ghostty, kitty, iTerm2 and WezTerm. Other terminals, tmux, GNU Screen, `NO_COLOR` and `RESUME_ASCII=1` use text labels.
 
 ### Filters
 
@@ -194,7 +194,18 @@ Use `resume --rename --terminal wezterm` to preview and `resume --rename apply -
 
 ### Rex naming options
 
-Native agent and terminal titles take priority. Local keywords and project or agent names fill gaps. Only `--model haiku` or `--model pi:provider/model` enables inference. Even a preview with this option can incur charges. The selected CLI receives up to 12 verified, screened requests of 8–180 characters per batch. Screening can miss sensitive information. One-shot commands wait up to 20 seconds for one batch. Watch applies local changes first and checks each result against the current window and request. Applied runs track label and request hashes in `~/.local/state/rex-rename/labels.json`. A preview does not save results.
+Organizer messages use Chinese, like the picker. The `language` setting controls generated names. Sessions take the project name. Windows keep usable native agent and terminal titles. Local keywords and project or agent names fill gaps by default.
+
+```sh
+resume --rename --rename-only --verbose        # count eligible windows locally
+resume --rename --rename-only --model haiku    # preview using Claude Code
+resume --rename apply --rename-only --model haiku
+pi --list-models                              # use pi:provider/model in place of haiku
+```
+
+Only `--model` enables inference. Windows need both a missing title and a verified request that passes screening. The command reports when there are no eligible requests. Preview and apply call the model separately, so both can incur charges and the proposed names can differ. The selected CLI receives up to 12 verified, screened requests of 8–180 characters per batch. Screening can miss sensitive information. One-shot commands wait up to 20 seconds for one batch.
+
+Watch applies local changes first and checks each result against the current window and request. Applied runs track label hashes and successful request hashes in `~/.local/state/rex-rename/labels.json`. A preview does not save results. A new run can retry a failed request. Watch avoids retrying the same request in a loop.
 
 Optional `~/.config/resume/organize.json` settings apply only to the organizer.
 

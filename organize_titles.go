@@ -83,7 +83,7 @@ func (o *organizer) title(p *probe, process proc, index func() map[string]string
 	var prompts []string
 	switch app {
 	case "claude":
-		name, request = claudeTitle(process, cwd)
+		name, request = o.claudeTitle(process, cwd)
 	case "pi":
 		id := recorded(process, app)
 		if id == "" {
@@ -128,11 +128,11 @@ func (o *organizer) title(p *probe, process proc, index func() map[string]string
 			name = agyTitle(id, cwd)
 		} else {
 			if validUUID(id) {
-				name = index()[id]
+				name = o.cleanTitle(index()[id])
 			}
 			if name == "" {
 				prompts = o.prompts(p)
-				name, request = codexTitle(id, cwd, prompts, index)
+				name, request = o.codexTitle(id, cwd, prompts, index)
 			}
 		}
 	}
@@ -194,7 +194,7 @@ func (o *organizer) piRecord(p *probe) string {
 	return id
 }
 
-func claudeTitle(p proc, cwd string) (string, string) {
+func (n naming) claudeTitle(p proc, cwd string) (string, string) {
 	base := envPath("CLAUDE_CONFIG_DIR", home+"/.claude")
 	var meta struct {
 		PID                  int
@@ -206,7 +206,7 @@ func claudeTitle(p proc, cwd string) (string, string) {
 	if err != nil || readJSON(file, &meta) != nil || meta.PID != p.pid || meta.Cwd != cwd || !validUUID(meta.SessionID) || !recordedFor(p, st.ModTime()) || meta.StartedAt > 0 && !recordedFor(p, time.UnixMilli(meta.StartedAt)) {
 		return "", ""
 	}
-	if meta.Name != "" {
+	if n.cleanTitle(meta.Name) != "" {
 		return meta.Name, ""
 	}
 	return transcriptTitle(base+"/projects/"+claudePath().ReplaceAllString(cwd, "-")+"/"+meta.SessionID+".jsonl", "claude", meta.SessionID, cwd)
@@ -304,10 +304,10 @@ func codexNames() map[string]string {
 	return out
 }
 
-func codexTitle(id, cwd string, prompts []string, index func() map[string]string) (string, string) {
+func (n naming) codexTitle(id, cwd string, prompts []string, index func() map[string]string) (string, string) {
 	base := codexDir()
 	if validUUID(id) {
-		if name := index()[id]; name != "" {
+		if name := n.cleanTitle(index()[id]); name != "" {
 			return name, ""
 		}
 	}
@@ -346,7 +346,7 @@ func codexTitle(id, cwd string, prompts []string, index func() map[string]string
 		if len(rows) != 1 {
 			continue
 		}
-		label := first(rows[0].str("name"), index()[candidate])
+		label := first(n.cleanTitle(rows[0].str("name")), n.cleanTitle(index()[candidate]))
 		if id != "" && label != "" {
 			return label, ""
 		}

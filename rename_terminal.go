@@ -35,14 +35,14 @@ func terminalPanes(app string) ([]tabPane, error) {
 		for l := range strings.Lines(out) {
 			f := strings.Split(strings.TrimSuffix(l, "\n"), "\t")
 			if len(f) != 5 || !strings.HasPrefix(f[0], "@") || !strings.HasPrefix(f[1], "%") {
-				return nil, errors.New("invalid tmux pane")
+				return nil, errors.New("tmux 分屏信息无效")
 			}
 			if _, err := strconv.ParseUint(f[0][1:], 10, 64); err != nil {
 				return nil, err
 			}
 			pid, err := strconv.Atoi(f[2])
 			if err != nil || pid <= 1 {
-				return nil, errors.New("missing pane pid")
+				return nil, errors.New("缺少分屏进程 ID")
 			}
 			auto := f[3] == "on" || f[3] == "1"
 			panes = append(panes, tabPane{ID: f[0], Pane: f[1], PID: pid, Title: &f[4], Auto: &auto})
@@ -59,7 +59,7 @@ func terminalPanes(app string) ([]tabPane, error) {
 		}
 		for _, r := range rows {
 			if r.Tab == nil || r.Pane == nil {
-				return nil, errors.New("missing WezTerm tab or pane id")
+				return nil, errors.New("缺少 WezTerm 标签页或分屏 ID")
 			}
 			auto := r.Title != nil && *r.Title == ""
 			panes = append(panes, tabPane{ID: strconv.Itoa(*r.Tab), Pane: strconv.Itoa(*r.Pane), TTY: r.TTY, Title: r.Title, Auto: &auto})
@@ -74,12 +74,12 @@ func terminalPanes(app string) ([]tabPane, error) {
 			}
 		}
 		if err := commandJSON(&ls, "kitten", "@", "ls"); err != nil {
-			return nil, fmt.Errorf("kitty remote control must already be authorized: %w", err)
+			return nil, fmt.Errorf("kitty 需要已有的远程控制权限，%w", err)
 		}
 		for _, win := range ls {
 			for _, t := range win.Tabs {
 				if t.ID <= 0 || len(t.Windows) == 0 {
-					return nil, errors.New("missing kitty tab/windows")
+					return nil, errors.New("缺少 kitty 标签页或窗口信息")
 				}
 				var auto *bool
 				if t.Override != nil {
@@ -88,7 +88,7 @@ func terminalPanes(app string) ([]tabPane, error) {
 				}
 				for _, w := range t.Windows {
 					if w.ID <= 0 || w.PID <= 1 {
-						return nil, errors.New("missing kitty window/pid")
+						return nil, errors.New("缺少 kitty 窗口或进程 ID")
 					}
 					panes = append(panes, tabPane{ID: strconv.Itoa(t.ID), Pane: strconv.Itoa(w.ID), PID: w.PID, Title: t.Title, Auto: auto})
 				}
@@ -106,13 +106,13 @@ func terminalPanes(app string) ([]tabPane, error) {
 		for line := range strings.Lines(raw) {
 			fields := strings.Split(strings.TrimSuffix(line, "\n"), "\t")
 			if len(fields) != 4 || fields[3] != "." {
-				return nil, errors.New("ambiguous macOS title")
+				return nil, errors.New("无法确定 macOS 窗口标题")
 			}
 			auto := fields[2] == ""
 			panes = append(panes, tabPane{ID: fields[0], Pane: fields[1], TTY: fields[1], Title: &fields[2], Auto: &auto})
 		}
 	default:
-		return nil, errors.New("expected rex, tmux, wezterm, kitty, ghostty, iterm2 or terminal")
+		return nil, errors.New("终端可选 rex、tmux、wezterm、kitty、ghostty、iterm2 或 terminal")
 	}
 	return panes, nil
 }
@@ -141,15 +141,15 @@ func (o *organizer) tabs(app string) (map[string]tabTarget, error) {
 	ps := byPid(system.all())
 	for _, p := range panes {
 		if !validLabel(p.ID) || !validLabel(p.Pane) {
-			return nil, errors.New("missing stable id")
+			return nil, errors.New("缺少稳定的 ID")
 		}
 		t := out[p.ID]
 		t.id = p.ID
 		if p.Auto == nil || p.Title == nil {
-			t.skip = "unknown title ownership"
+			t.skip = "无法确认标题来源"
 		} else {
 			if t.binding != "" && (t.title != *p.Title || t.automatic != *p.Auto) {
-				t.skip = "inconsistent split titles"
+				t.skip = "各分屏标题不一致"
 			}
 			t.title = *p.Title
 			t.automatic = *p.Auto
@@ -165,7 +165,7 @@ func (o *organizer) tabs(app string) (map[string]tabTarget, error) {
 					continue
 				}
 				if strings.HasPrefix(pr.name, "tmux") {
-					t.skip = "nested tmux"
+					t.skip = "嵌套的 tmux 会话"
 					break
 				}
 				if p.PID > 1 && pid != p.PID {
@@ -186,7 +186,7 @@ func (o *organizer) tabs(app string) (map[string]tabTarget, error) {
 				if repo.name != "" {
 					found = true
 					if t.want != "" && !strings.HasPrefix(t.binding, repo.key+"\n") {
-						t.skip = "mixed project"
+						t.skip = "涉及多个项目"
 					}
 					if t.binding == "" {
 						t.binding = repo.key + "\n"
@@ -197,7 +197,7 @@ func (o *organizer) tabs(app string) (map[string]tabTarget, error) {
 			}
 		}
 		if !found && t.skip == "" {
-			t.skip = "unknown local process or project"
+			t.skip = "无法确认本机进程或项目"
 		}
 		out[p.ID] = t
 	}
@@ -219,16 +219,16 @@ func (o *organizer) tabRound(app string, allowTmux bool) (err error) {
 				o.log.skip(id, t.skip)
 				continue
 			case !validLabel(t.want):
-				o.log.skip(id, "invalid target label")
+				o.log.skip(id, "新名称无效")
 				continue
 			case !t.automatic && o.state[k] != digest(t.title):
-				o.log.skip(id, "manual title")
+				o.log.skip(id, "手动设置的标题")
 				continue
 			case t.title == t.want:
-				o.log.skip(id, "already normalized")
+				o.log.skip(id, "名称已符合规则")
 				continue
 			case app == "tmux" && t.automatic && !allowTmux:
-				o.log.skip(id, "--take-over-tmux required (disables automatic-rename)")
+				o.log.skip(id, "需加 --take-over-tmux（会关闭 automatic-rename）")
 				continue
 			case o.mode == "":
 				o.log.change("plan", "rename", id, t.title, t.want)
@@ -239,7 +239,7 @@ func (o *organizer) tabRound(app string, allowTmux bool) (err error) {
 				return e
 			}
 			if now[id] != t {
-				o.log.skip(id, "target changed")
+				o.log.skip(id, "目标已变化")
 				continue
 			}
 			writeErr := setTab(app, t)
@@ -247,7 +247,7 @@ func (o *organizer) tabRound(app string, allowTmux bool) (err error) {
 			a := after[id]
 			if writeErr != nil || readErr != nil || a.binding != t.binding || a.skip != "" || a.title != t.want || a.automatic {
 				o.log.change("unconfirmed", "rename", id, t.title, t.want)
-				return errors.Join(writeErr, readErr, errors.New("terminal rename could not be verified"))
+				return errors.Join(writeErr, readErr, errors.New("无法确认终端改名结果"))
 			}
 			o.log.change("confirmed", "rename", id, t.title, t.want)
 			o.state[k] = digest(t.want)

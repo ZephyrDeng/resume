@@ -43,19 +43,19 @@ func loadNaming() (n naming, err error) {
 	dec := json.NewDecoder(f)
 	dec.DisallowUnknownFields()
 	if err = dec.Decode(&n); err != nil {
-		return n, fmt.Errorf("invalid organize.json: %w", err)
+		return n, fmt.Errorf("organize.json 格式有误，%w", err)
 	}
 	if dec.Decode(new(any)) != io.EOF {
-		return n, errors.New("unexpected data in organize.json")
+		return n, errors.New("organize.json 有多余内容")
 	}
 	if !slices.Contains([]string{"", "native", "zh", "en"}, n.Language) {
-		return n, errors.New("language must be native, zh or en")
+		return n, errors.New("language 只支持 native、zh 或 en")
 	}
 	for i := range n.Keywords {
 		k := &n.Keywords[i]
 		k.re, err = regexp.Compile("(?i)" + k.Pattern)
 		if err != nil || k.Pattern == "" || !validLabel(k.Label) {
-			return n, fmt.Errorf("invalid keyword %q", k.Pattern)
+			return n, fmt.Errorf("关键词规则 %q 无效", k.Pattern)
 		}
 	}
 	return n, nil
@@ -126,6 +126,7 @@ type organizer struct {
 	known       map[string]rexSession
 	state       map[string]string
 	pending     chan suggestions
+	tried       map[string]string
 	running     bool
 	codexStamp  uint64
 	codexIndex  map[string]string
@@ -149,11 +150,17 @@ func organize(args []string) error {
 	}
 	fs := flag.NewFlagSet("resume --rename", flag.ContinueOnError)
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), `resume --rename [apply|watch] [--model haiku|pi:provider/model]   (default: preview)
+		fmt.Fprintln(fs.Output(), `resume --rename [apply|watch] [--model haiku|pi:provider/model]   默认预览
 resume --rename watch [--interval 60]
   [--terminal rex|tmux|kitty|wezterm|ghostty|terminal|iterm2] [--take-over-tmux]
   [--rename-only|--cleanup-only] [--labels=false] [--move=false] [--cleanup=false] [--verbose]
-resume --rename new [-c DIR] [--name SESSION] [--window TITLE] [-- COMMAND ...]`)
+resume --rename new [-c DIR] [--name SESSION] [--window TITLE] [-- COMMAND ...]
+
+默认在本机整理。--rename-only 只改名，跳过迁移和清理。--verbose 显示跳过原因和可补名的窗口数。
+Rex 窗口缺少可用标题时，可用 Claude Code 或 pi 补名。预览也会发送筛查后的短请求，可能产生费用。
+  resume --rename --rename-only --model haiku
+  resume --rename apply --rename-only --model haiku
+  pi --list-models    查看可用于 --model pi:提供方/模型ID 的模型`)
 	}
 	var name, window, cwd string
 	var interval int
@@ -184,10 +191,10 @@ resume --rename new [-c DIR] [--name SESSION] [--window TITLE] [-- COMMAND ...]`
 		return err
 	}
 	if fs.NArg() > 0 && (mode != "new" || len(args) == fs.NArg() || args[len(args)-fs.NArg()-1] != "--") {
-		return errors.New("unexpected arguments, use new -- COMMAND")
+		return errors.New("参数多余，启动命令请用 new -- COMMAND")
 	}
 	if mode == "watch" && (interval < 1 || interval > int((1<<63-1)/time.Second)) {
-		return errors.New("invalid --interval")
+		return errors.New("--interval 需为有效的正整数秒数")
 	}
 	fs.Visit(func(f *flag.Flag) {
 		if f.Name == "model" {
@@ -195,10 +202,10 @@ resume --rename new [-c DIR] [--name SESSION] [--window TITLE] [-- COMMAND ...]`
 		}
 	})
 	if explicitModel && (mode == "new" || !regexp.MustCompile(`^(haiku|pi:[\w.][\w.-]*/[\w./:@-]+)$`).MatchString(model)) {
-		return errors.New("expected --model haiku or pi:provider/model for preview, apply or watch")
+		return errors.New("预览、apply 和 watch 可用 --model haiku 或 --model pi:提供方/模型ID")
 	}
 	if !filepath.IsAbs(home) {
-		return errors.New("HOME must be absolute")
+		return errors.New("HOME 必须为绝对路径")
 	}
 	n, err := loadNaming()
 	if err != nil {
@@ -209,18 +216,18 @@ resume --rename new [-c DIR] [--name SESSION] [--window TITLE] [-- COMMAND ...]`
 	o := organizer{ctx: ctx, naming: n, mode: mode, model: model, known: map[string]rexSession{}, pending: make(chan suggestions, 1)}
 	if inspectEmpty {
 		if only || !cleanup || *terminal != "rex" {
-			return errors.New("--cleanup-only requires Rex and cannot be combined with --rename-only or --cleanup=false")
+			return errors.New("--cleanup-only 仅适用于 Rex，不能与 --rename-only 或 --cleanup=false 同用")
 		}
 		move, rename = false, false
 	}
 	if only && !rename || !rename && model != "" {
-		return errors.New("incompatible label options")
+		return errors.New("改名参数冲突，请检查 --labels、--rename-only 和 --model")
 	}
 	o.noMove, o.noCleanup, o.noRename = only || !move, only || !cleanup, !rename
 	o.log.verbose = verbose
 	if *terminal != "rex" {
 		if mode == "new" || model != "" || !rename {
-			return errors.New("new, models and move-only are Rex-specific")
+			return errors.New("只有 Rex 支持 new、模型命名或仅迁移")
 		}
 		return o.terminalLoop(*terminal, takeOver, interval)
 	}
@@ -256,7 +263,7 @@ func (o *organizer) locked(run func() error) error {
 		return err
 	}
 	if prev == nil {
-		return errors.New("invalid labels.json")
+		return errors.New("labels.json 格式有误")
 	}
 	o.state = maps.Clone(prev)
 	err = run()
@@ -293,7 +300,7 @@ func (o *organizer) create(cwd, name, label string, cmd []string) error {
 		label = o.terminal(name)
 	}
 	if !validLabel(name) || !validLabel(label) {
-		return errors.New("use --name and --window with plain labels (Git project or --name required)")
+		return errors.New("请用 --name 和 --window 指定有效名称，非 Git 目录必须提供 --name")
 	}
 	args := []string{"new", "--json", "-c", dir, "--window", label, name}
 	if len(cmd) > 0 {
@@ -312,7 +319,7 @@ func (o *organizer) create(cwd, name, label string, cmd []string) error {
 		return err
 	}
 	if len(created.Windows) != 1 || len(s.Windows) == 0 || s.Label != name || s.Windows[0].ID != created.Windows[0].ID || s.Windows[0].Label != label {
-		return errors.New("creation read-back mismatch")
+		return errors.New("创建后读回的会话或窗口与预期不符")
 	}
 	for id, manual := range map[string]bool{s.ID: manualName, s.Windows[0].ID: manualWindow} {
 		if manual {

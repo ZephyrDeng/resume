@@ -28,7 +28,7 @@ date:today  yesterday  week  month  <2d  >1w（单位 m h d w mo y）
 resume --json [关键词…]   前 20 条结果，输出 JSON 数组；没有结果是 []
 resume --show <id> [关键词…]  一个会话的目录、分支、恢复方式、命中原文、最近几句
 resume --rename [apply|new|watch]  默认预览 Rex，apply --rename-only 只改名，--terminal 指定终端
-resume --rename --help    终端、迁移、清理检查及 tmux 接管选项
+resume --rename --help    模型补名（--model haiku 或 pi:提供方/模型ID）、终端、迁移和清理选项
 resume --images [--session ID] [--refresh] [--json] [--ocr] [--describe] [--semantic] [--similar FILE] [关键词…]
 resume --update [check|rollback]  更新独立安装或检查版本、回滚
 resume --completion bash|zsh|fish

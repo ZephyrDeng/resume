@@ -80,7 +80,7 @@ func (o *organizer) list() ([]string, error) {
 	var ids []string
 	for _, s := range ls.Sessions {
 		if !fullID(s.ID, "session") || slices.Contains(ids, s.ID) {
-			return nil, errors.New("invalid Rex session list")
+			return nil, errors.New("Rex 会话列表无效")
 		}
 		ids = append(ids, s.ID)
 	}
@@ -98,7 +98,7 @@ func (o *organizer) do(script string, in, out any) error {
 
 func (o *organizer) inspect(id string) (s rexSession, err error) {
 	if !fullID(id, "session") {
-		return s, errors.New("invalid session ID")
+		return s, errors.New("会话 ID 无效")
 	}
 	if err = o.rex(&s, "session", "inspect", id, "--json"); err != nil {
 		return s, err
@@ -108,16 +108,16 @@ func (o *organizer) inspect(id string) (s rexSession, err error) {
 
 func checkView(id string, s rexSession) error {
 	if s.ID != id || s.Revision <= 0 || s.Label == "" {
-		return fmt.Errorf("invalid snapshot for %s", id)
+		return fmt.Errorf("%s 的快照无效", id)
 	}
 	for _, w := range s.Windows {
 		if !fullID(w.ID, "window") || w.Label == "" {
-			return errors.New("invalid window ID")
+			return errors.New("窗口 ID 无效")
 		}
 		for _, layer := range w.Layers {
 			for _, b := range layer.Blocks {
 				if !fullID(b.ID, "block") {
-					return errors.New("invalid block ID")
+					return errors.New("分屏 ID 无效")
 				}
 			}
 		}
@@ -158,7 +158,7 @@ func (o *organizer) views(ids []string) ([]rexSession, error) {
 	}
 	for _, id := range ids {
 		if !fullID(id, "session") {
-			return nil, errors.New("invalid session ID")
+			return nil, errors.New("会话 ID 无效")
 		}
 	}
 	var out []rexSession
@@ -166,7 +166,7 @@ func (o *organizer) views(ids []string) ([]rexSession, error) {
 		return nil, err
 	}
 	if len(out) != len(ids) {
-		return nil, errors.New("incomplete session list")
+		return nil, errors.New("会话列表不完整")
 	}
 	for i, s := range out {
 		if err := checkView(ids[i], s); err != nil {
@@ -243,7 +243,7 @@ func (o *organizer) readProbes(probes []*probe) error {
 			return err
 		}
 		if len(out) != len(part) {
-			return errors.New("incomplete block results")
+			return errors.New("分屏信息不完整")
 		}
 		for j, p := range part {
 			p.blockInfo = out[j]
@@ -415,13 +415,13 @@ func (o *organizer) plan(sessions []rexSession) []change {
 		*c = change{rexSession: s, name: s.Label, windows: slices.Clone(s.Windows)}
 		switch {
 		case len(s.Windows) == 0:
-			c.reason = "empty session"
+			c.reason = "空会话"
 			continue
 		case s.repo.name == "":
-			c.reason = "unknown, excluded or mixed project"
+			c.reason = "项目未知、已排除或涉及多个项目"
 			continue
 		case !o.eligible(s):
-			c.reason = "manual session label"
+			c.reason = "手动设置的会话名"
 			continue
 		}
 		conflict := false
@@ -438,7 +438,7 @@ func (o *organizer) plan(sessions []rexSession) []change {
 			}
 		}
 		if conflict {
-			c.reason = "conflicting project"
+			c.reason = "项目名称冲突"
 			continue
 		}
 		c.eligible = true
@@ -463,7 +463,7 @@ func (o *organizer) plan(sessions []rexSession) []change {
 			if c != target && !c.busy && !o.noMove {
 				c.dest = target.ID
 			} else if c.busy {
-				c.reason = "busy session"
+				c.reason = "会话正在工作或等待输入"
 				c.eligible = false
 				c.windows = slices.Clone(c.Windows)
 				c.name = c.Label
@@ -477,7 +477,7 @@ func (o *organizer) plan(sessions []rexSession) []change {
 			c.windows = slices.Clone(c.Windows)
 			if c.dest == "" {
 				c.eligible = false
-				c.reason = "labels disabled"
+				c.reason = "已关闭改名"
 			}
 		}
 	}

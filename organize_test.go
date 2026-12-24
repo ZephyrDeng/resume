@@ -28,12 +28,12 @@ func TestOrganizeTitles(t *testing.T) {
 	meta := M{"pid": 123, "cwd": "/work", "sessionId": idA, "name": titleFixture}
 	put(t, ".claude/sessions/123.json", jsonl(meta))
 	process := p(123, 1, "tty", "claude")
-	name, request := claudeTitle(process, "/work")
+	name, request := naming{}.claudeTitle(process, "/work")
 	check(name, request, titleFixture, "")
-	name, request = claudeTitle(process, "/wrong")
+	name, request = naming{}.claudeTitle(process, "/wrong")
 	check(name, request, "", "")
 	process.started = time.Now().Add(time.Hour)
-	name, request = claudeTitle(process, "/work")
+	name, request = naming{}.claudeTitle(process, "/work")
 	check(name, request, "", "")
 	process.started = noon
 	delete(meta, "name")
@@ -41,10 +41,10 @@ func TestOrganizeTitles(t *testing.T) {
 	meta["message"] = M{"role": "user", "content": requestFixture}
 	file := ".claude/projects/-work/" + idA + ".jsonl"
 	put(t, file, jsonl(meta))
-	name, request = claudeTitle(process, "/work")
+	name, request = naming{}.claudeTitle(process, "/work")
 	check(name, request, "", requestFixture)
 	put(t, file, jsonl(meta, M{"type": "ai-title", "sessionId": idA, "aiTitle": "summary"}, M{"type": "custom-title", "sessionId": idA, "customTitle": titleFixture}))
-	name, request = claudeTitle(process, "/work")
+	name, request = naming{}.claudeTitle(process, "/work")
 	check(name, request, titleFixture, requestFixture)
 
 	pi := ".pi/agent/sessions/--work--/test_" + idA + ".jsonl"
@@ -77,15 +77,15 @@ func TestOrganizeTitles(t *testing.T) {
 		putDB(t, ".codex/thread_history_1.sqlite", "INSERT INTO thread_items VALUES (?, 'userMessage', 1, ?)", id, jsonl(M{"content": []M{{"type": "text", "text": requestFixture}}}))
 	}
 	put(t, ".codex/thread-writer-locks/"+idA+".lock", "")
-	name, request = codexTitle("", "/work", []string{requestFixture}, codexNames)
+	name, request = naming{}.codexTitle("", "/work", []string{requestFixture}, codexNames)
 	check(name, request, titleFixture, requestFixture)
-	name, request = codexTitle("", "/work", []string{"unrelated"}, codexNames)
+	name, request = naming{}.codexTitle("", "/work", []string{"unrelated"}, codexNames)
 	check(name, request, "", "")
 	put(t, ".codex/thread-writer-locks/"+idB+".lock", "")
-	name, request = codexTitle("", "/work", []string{requestFixture}, codexNames)
+	name, request = naming{}.codexTitle("", "/work", []string{requestFixture}, codexNames)
 	check(name, request, "", "")
 	put(t, ".codex/session_index.jsonl", jsonl(M{"id": idA, "thread_name": "Login flow"}))
-	name, request = codexTitle(idA, "/work", nil, codexNames)
+	name, request = naming{}.codexTitle(idA, "/work", nil, codexNames)
 	check(name, request, "Login flow", "")
 }
 
@@ -276,7 +276,7 @@ func TestOrganizeRex(t *testing.T) {
 func TestOrganizeIsolatedCLI(t *testing.T) {
 	w := newWorld(t)
 	w.write(w.home+"/.config/resume/organize.json", "bad config")
-	w.match(w.run("--rename").stderr, "invalid organize.json")
+	w.match(w.run("--rename").stderr, "organize.json 格式有误")
 	w.match(w.run("--rename", "--help").stderr, "resume --rename watch")
 	w.match(w.run("--organize").stderr, "不认识的选项 --organize")
 	w.equal(w.run("--json", "--", "--rename").code, 0)
@@ -334,7 +334,7 @@ func TestOrganizeCleanup(t *testing.T) {
 					}
 					reason := ""
 					if scenario == "detached" {
-						reason = "detached blocks"
+						reason = "仍有独立分屏"
 					}
 					return reply(M{source.ID: reason})
 				}
@@ -409,7 +409,7 @@ func TestRenameOnlyAndSkips(t *testing.T) {
 		}
 	}
 	o.explain(plan)
-	for _, r := range []string{"busy session", "already normalized", "manual window label", "manual session label", "unknown, excluded or mixed project"} {
+	for _, r := range []string{"会话正在工作或等待输入", "名称已符合规则", "手动设置的窗口名", "手动设置的会话名", "项目未知、已排除或涉及多个项目"} {
 		if o.log.reasons[r] == 0 {
 			t.Fatal(r)
 		}
@@ -474,13 +474,66 @@ func TestCleanupOnlyReadOnly(t *testing.T) {
 			if strings.Contains(args[len(args)-1], b) {
 				t.Fatal("includes nonempty session")
 			}
-			raw, _ = json.Marshal(M{a: "detached blocks"})
+			raw, _ = json.Marshal(M{a: "仍有独立分屏"})
 		default:
 			t.Fatal("unexpected mutation")
 		}
 		return json.Unmarshal(raw, v)
 	}
-	if e := o.inspectEmpty([]string{a, b}); e != nil || o.log.skipped != 2 || o.log.reasons["retained: detached blocks"] != 1 || o.log.cleaned != 0 {
+	if e := o.inspectEmpty([]string{a, b}); e != nil || o.log.skipped != 2 || o.log.reasons["保留会话，仍有独立分屏"] != 1 || o.log.cleaned != 0 {
 		t.Fatal(e, o.log)
+	}
+}
+
+func TestRenameApplyMessages(t *testing.T) {
+	w := newWorld(t)
+	w.write(w.home+"/bin/rex", "#!/bin/sh\necho '{\"sessions\":[]}'\n")
+	w.env = append(w.env, "PATH="+w.home+"/bin:/bin:/usr/bin")
+	w.match(w.run("--rename", "--verbose").stderr, "本地命名.*0 个窗口")
+	for _, config := range []string{"{}", `{"language":"zh"}`, `{"language":"en"}`} {
+		w.write(w.home+"/.config/resume/organize.json", config)
+		res := w.run("--rename", "apply", "--rename-only", "--model", "haiku")
+		w.equal(res.code, 0)
+		w.match(res.stdout, "没有找到会话")
+		w.match(res.stdout, "执行.*改名 0.*跳过 0")
+		w.match(res.stderr, "没有.*请求.*未调用")
+	}
+}
+
+func TestFailedModelDoesNotBlockRetry(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	o := organizer{ctx: ctx, mode: "apply", model: "haiku", state: map[string]string{}}
+	s := rexSession{ID: "s", Label: "demo", repo: project{"p", "demo"}, Windows: []rexWindow{
+		{ID: "w", Label: "shell", hint: hint{"Claude 开发", "fallback", requestFixture}},
+	}}
+	plan := o.plan([]rexSession{s})
+	o.useAnswers(plan, o.generate(o.batch(plan)))
+	o.remember(plan)
+	if len(o.batch(plan)) != 1 {
+		t.Fatal("failed model response blocked the next apply")
+	}
+}
+
+func TestRejectedCodexTitleCanUseVerifiedRequest(t *testing.T) {
+	process := p(45, 1, "tty", "codex")
+	fakeSystem(t, fake{proc: process, args: []string{"codex", "resume", idA}})
+	t.Setenv("CODEX_HOME", "")
+	putDB(t, ".codex/state_5.sqlite", "CREATE TABLE threads(id, cwd, name, archived)")
+	putDB(t, ".codex/state_5.sqlite", "INSERT INTO threads VALUES (?, '/work', 'Login flow', 0)", idA)
+	putDB(t, ".codex/thread_history_1.sqlite", "CREATE TABLE thread_items(thread_id,item_type,rollout_ordinal,item_json)")
+	putDB(t, ".codex/thread_history_1.sqlite", "INSERT INTO thread_items VALUES (?, 'userMessage', 1, ?)", idA, jsonl(M{"content": []M{{"type": "text", "text": requestFixture}}}))
+	o := organizer{naming: naming{Language: "zh"}, model: "haiku"}
+	var pane probe
+	pane.Foreground.Cwd = "/work"
+	index := func() map[string]string { return map[string]string{idA: "Login flow"} }
+	for _, prompt := range []string{"unrelated", requestFixture} {
+		o.rex = func(v any, args ...string) error {
+			return json.Unmarshal([]byte(jsonl(M{"Content": "› " + prompt})), v)
+		}
+		h := o.title(&pane, process, index)
+		if (h.request == requestFixture) != (prompt == requestFixture) {
+			t.Fatal("unexpected request", h)
+		}
 	}
 }

@@ -6,8 +6,7 @@ import (
 	"strings"
 )
 
-// See docs/identity.md for the original terminal marks, license notices
-// and palette sources. No replacement symbols for unsupported logos.
+// See docs/identity.md for text fallbacks, icon sources and colors.
 type badge struct {
 	glyph, plain string
 	light        int
@@ -19,7 +18,10 @@ var badges = map[string]badge{
 	"opencode": {light: 239}, "crush": {light: 55}, "kimi": {light: 25}, "hermes": {light: 94}, "vibe": {light: 130}, "fx": {light: 235},
 }
 
-type theme struct{ light, mono, ascii bool }
+type theme struct {
+	light, mono, ascii bool
+	icons              map[string]string
+}
 
 func terminalTheme() theme {
 	term := os.Getenv("TERM")
@@ -28,6 +30,9 @@ func terminalTheme() theme {
 	return theme{mono: plain || low, ascii: os.Getenv("RESUME_ASCII") == "1" || term == "dumb" || os.Getenv("LANG") == "C"}
 }
 func (t theme) badge(name string) string {
+	if t.icons[name] != "" {
+		return "   " + name
+	}
 	b, ok := badges[name]
 	if !ok {
 		return name

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/base64"
+	"image/png"
 	"strings"
 	"testing"
 )
@@ -69,5 +71,41 @@ func Test排版(t *testing.T) {
 	}
 	if got := strings.Join(wrap("一二三四五", 4, 2), "|"); got != "一二|三四" {
 		t.Error(got)
+	}
+}
+
+func TestAgentPNGs(t *testing.T) {
+	var upload strings.Builder
+	kitty, iterm := agentIcons(&upload), agentIcons(nil)
+	parts := strings.Split(upload.String(), "\x1b_Ga=t,")
+	if len(parts) != len(agents)+1 {
+		t.Fatal("missing Kitty uploads")
+	}
+	for i, a := range agents {
+		var data strings.Builder
+		for chunk := range strings.SplitSeq(parts[i+1], "\x1b\\") {
+			if chunk == "" {
+				continue
+			}
+			_, part, ok := strings.Cut(chunk, ";")
+			if !ok || len(part) > 4096 {
+				t.Fatal("invalid Kitty chunk", a.name)
+			}
+			data.WriteString(part)
+		}
+		if kitty[a.name] == "" || !strings.HasSuffix(iterm[a.name], ":"+data.String()+"\a") {
+			t.Fatal("mismatched icon", a.name)
+		}
+		if _, err := png.Decode(base64.NewDecoder(base64.StdEncoding, strings.NewReader(data.String()))); err != nil {
+			t.Fatal(a.name, err)
+		}
+	}
+}
+
+func TestNarrowIconFilters(t *testing.T) {
+	u := ui{theme: theme{icons: agentIcons(nil)}, counts: map[string]int{"claude": 88, "codex": 99}}
+	line := u.chips(27)
+	if len(u.targets) != 3 || u.targets[2].x1 != 27 || strings.Count(line, "File=inline=1") != 2 {
+		t.Fatal("filters should keep both icons and click targets without counts")
 	}
 }

@@ -754,3 +754,19 @@ func Test拼错也能找到(t *testing.T) {
 	w.equal(w.json("middlewave", "没有的词")[0].Title, "把 middlewave 改名") // 少见的词真有人写过，就先给它
 	w.equal(len(w.json("1235")), 0)
 }
+
+func TestPickerAgentIcons(t *testing.T) {
+	t.Setenv("NO_COLOR", "")
+	os.Unsetenv("NO_COLOR")
+	w := newWorld(t)
+	w.env = append(w.env, "LANG=zh_CN.UTF-8", "TERM_PROGRAM=rex", "TMUX=", "STY=", "WEZTERM_EXECUTABLE=", "RESUME_ASCII=0")
+	w.run()
+	out := w.pick("", until+"画架构图", "\x1b_Gi=5471;OK\x1b\\", until+"\x1b_Ga=p,", "订单", until+"排查 100%_失败", "\x1b")
+	if !strings.Contains(out, kittyQuery) || strings.Count(out, "\x1b_Ga=t,") != len(agents) || !strings.Contains(out, "\x1b_Ga=d,d=y,") {
+		t.Fatal("missing Kitty handshake, uploads or row cleanup")
+	}
+	w.env = append(w.env, "RESUME_ASCII=1")
+	if out := w.pick("", until+"画架构图", "\x1b"); strings.Contains(out, "\x1b_G") {
+		t.Fatal("ASCII mode sent graphics commands")
+	}
+}

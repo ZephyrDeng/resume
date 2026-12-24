@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -90,6 +91,7 @@ func pick(x *index, q string) error {
 	}
 	u := &ui{theme: terminalTheme(), scr: scr, post: make(chan func(), 64), input: []rune(q), cur: len([]rune(q)), limit: 200,
 		marked: map[string]*session{}, notes: map[string]string{}, present: map[string]bool{}, stop: func() {}}
+	u.startIcons()
 	err = u.run(x)
 	u.closeSuggestions()
 	u.stop()
@@ -520,6 +522,13 @@ func (u *ui) key(e event) {
 		u.done = true
 	case "background":
 		u.light = isLight(e.text)
+	case "kitty":
+		if u.scr.queryIcons {
+			u.scr.queryIcons, u.scr.kitty = false, true
+			var upload strings.Builder
+			u.icons = agentIcons(&upload)
+			os.Stdout.WriteString(upload.String())
+		}
 	}
 }
 
@@ -749,12 +758,23 @@ func (u *ui) chips(w int) string {
 			style = "7;" + color
 		}
 		r.put(style, " "+label+" ", w-r.at)
+		r.icon(name, from+1)
 		u.targets = append(u.targets, target{from, r.at, 2, func() { u.only(name) }})
 	}
 	chip("", "全部", dim)
+	need := r.at
 	for _, a := range agents {
 		if n := u.counts[a.name]; n > 0 {
-			chip(a.name, fmt.Sprintf("%s %d", u.badge(a.name), n), u.agentStyle(a.name))
+			need += width(u.badge(a.name)) + 3 + len(fmt.Sprint(n))
+		}
+	}
+	for _, a := range agents {
+		if n := u.counts[a.name]; n > 0 {
+			label := u.badge(a.name)
+			if need <= w {
+				label += fmt.Sprintf(" %d", n)
+			}
+			chip(a.name, label, u.agentStyle(a.name))
 		}
 	}
 	return r.String()
@@ -825,7 +845,7 @@ func (u *ui) sessionRow(r *cells, s *session, selected bool, w int, terms []stri
 	if s.agent == "shell" {
 		r.put(dim, "工作树", name-1)
 	} else {
-		r.put(u.agentStyle(s.agent), strings.Replace(u.badge(s.agent), "copilot-vscode", "vscode", 1), name-1)
+		r.agentColumn(s.agent)
 	}
 	if r.to(w - where - ago - 1); where > 0 {
 		u.where(r, s.cwd, where-1, terms)
@@ -953,7 +973,7 @@ func (u *ui) preview(w, h int, terms []string) []string {
 			out = append(out, r.String())
 		}
 	}
-	field := func(name, value, style string) {
+	field := func(name, value, style string, agent ...string) {
 		for i, l := range wrap(value, w-6, 4) {
 			r := u.side()
 			r.fuzzy = fuzzy
@@ -965,6 +985,9 @@ func (u *ui) preview(w, h int, terms []string) []string {
 				r.mark(style, hot, l, terms, w-6)
 			} else {
 				r.put(style, l, w-6)
+			}
+			if i == 0 && len(agent) > 0 {
+				r.icon(agent[0], 6)
 			}
 			out = append(out, r.String())
 		}
@@ -992,7 +1015,7 @@ func (u *ui) preview(w, h int, terms []string) []string {
 			r := u.side()
 			r.put(dim, since(s.t), 11)
 			r.to(11)
-			r.put(u.agentStyle(s.agent), u.badge(s.agent), 11)
+			r.agentColumn(s.agent)
 			r.to(23)
 			r.mark("", hot, s.title, terms, w-23)
 			out = append(out, r.String())
@@ -1014,7 +1037,7 @@ func (u *ui) preview(w, h int, terms []string) []string {
 	if s.agent == "shell" {
 		field("类型", "工作树，还没有会话。回车在里面打开 shell", green)
 	} else {
-		field("会话", u.badge(s.agent)+"  "+s.id, u.agentStyle(s.agent))
+		field("会话", u.badge(s.agent)+"  "+s.id, u.agentStyle(s.agent), s.agent)
 	}
 	field("目录", first(s.cwd, "未记录"), "")
 	field("分支", first(s.branch, "未记录"), "")
@@ -1040,7 +1063,12 @@ func (u *ui) preview(w, h int, terms []string) []string {
 			if t.mine {
 				name, style, limit = "你", accent, 6
 			}
-			add("1;"+style, name, 1)
+			r := u.side()
+			r.put("1;"+style, name, w)
+			if !t.mine {
+				r.icon(s.agent, 0)
+			}
+			out = append(out, r.String())
 			cut := wrap(strings.TrimSpace(t.text), w, limit+1)
 			for i, l := range cut[:min(len(cut), limit)] {
 				if i == limit-1 && len(cut) > limit {

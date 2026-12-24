@@ -7,7 +7,7 @@ func macTabs(app, id, old, title string) (string, error) {
 	if app == "iterm2" {
 		raw, err := command("python3", "-I", "-c", itermScript, id, old, title)
 		if err != nil {
-			return "", fmt.Errorf("iTerm2 needs its authorized Python API and iterm2 module: %w", err)
+			return "", fmt.Errorf("iTerm2 需要已授权的 Python API 和 iterm2 模块，%w", err)
 		}
 		return raw, nil
 	}
@@ -17,7 +17,7 @@ func macTabs(app, id, old, title string) (string, error) {
 	}
 	raw, err := command("osascript", "-e", code, id, old, title)
 	if err != nil {
-		return "", fmt.Errorf("%s automation or title override unavailable: %w", app, err)
+		return "", fmt.Errorf("%s 无法使用自动化或修改标题，%w", app, err)
 	}
 	return raw, nil
 }

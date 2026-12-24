@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 )
@@ -37,6 +38,11 @@ func (o *organizer) inventory(ids []string) ([]rexSession, error) {
 				delete(o.state, k)
 			}
 		}
+		for id := range o.tried {
+			if !alive[id] {
+				delete(o.tried, id)
+			}
+		}
 	} else {
 		// 事件只复查受影响的项目，目标会话也可能已经换了进程或目录。
 		affected := map[string]bool{}
@@ -67,7 +73,7 @@ func (o *organizer) inventory(ids []string) ([]rexSession, error) {
 	return sessions, nil
 }
 
-var errRevision = errors.New("Rex layout changed")
+var errRevision = errors.New("Rex 布局已变化")
 
 func (o *organizer) round(ids []string, answers suggestions) (out error) {
 	o.log = report{verbose: o.log.verbose}
@@ -82,6 +88,9 @@ func (o *organizer) round(ids []string, answers suggestions) (out error) {
 				return err
 			}
 			changes := o.plan(sessions)
+			if o.model == "" && !o.noRename && o.mode != "watch" && attempt == 0 && o.log.verbose {
+				fmt.Fprintf(os.Stderr, "本地命名 · 下一批可用模型补名 %d 个窗口（--model haiku 或 --model pi:提供方/模型ID）\n", len(o.batch(changes)))
+			}
 			if o.model != "" {
 				if answers == nil && o.mode != "watch" {
 					batch := o.batch(changes)
@@ -89,6 +98,9 @@ func (o *organizer) round(ids []string, answers suggestions) (out error) {
 						answers = o.generate(batch)
 						ids = nil
 						continue
+					}
+					if attempt == 0 {
+						fmt.Fprintln(os.Stderr, "没有需要补名且通过筛查的新请求，未调用模型")
 					}
 				}
 				o.useAnswers(changes, answers)
@@ -108,6 +120,13 @@ func (o *organizer) round(ids []string, answers suggestions) (out error) {
 				o.remember(changes)
 				if o.mode == "watch" && !o.running && o.model != "" {
 					if batch := o.batch(changes); len(batch) > 0 {
+						// 监听期间同一请求只尝试一次，避免模型失败时循环计费。
+						if o.tried == nil {
+							o.tried = map[string]string{}
+						}
+						for _, item := range batch {
+							o.tried[item.wid] = item.key
+						}
 						o.running = true
 						go func() { o.pending <- o.generate(batch) }()
 					}
@@ -198,8 +217,8 @@ for id,revision in pairs(rex.args.sources) do
   local blocks=assert(rex.call("session.list_blocks",args)).blocks
   assert(v.session_id==id and v.revision==revision and not v.windows and type(blocks)=="table","source changed")
   -- No conditional destroy in Rex. Never send an unconditional destroy.
-  if next(blocks)==nil then out[id]="non-atomic cleanup unavailable"
-  else out[id]="detached blocks" end
+  if next(blocks)==nil then out[id]="Rex 不支持原子清理"
+  else out[id]="仍有独立分屏" end
 end
 return out`
 
@@ -221,7 +240,7 @@ func (o *organizer) inspectEmpty(ids []string) error {
 	for _, s := range sessions {
 		o.known[s.ID] = s
 		if len(s.Windows) != 0 {
-			o.log.skip(s.ID, "retained: windows present")
+			o.log.skip(s.ID, "保留会话，仍有窗口")
 			continue
 		}
 		empty[s.ID] = s.Revision
@@ -236,9 +255,9 @@ func (o *organizer) inspectEmpty(ids []string) error {
 	for _, id := range slices.Sorted(maps.Keys(empty)) {
 		reason := reasons[id]
 		if reason == "" {
-			return fmt.Errorf("missing cleanup status for %s", id)
+			return fmt.Errorf("缺少 %s 的清理状态", id)
 		}
-		o.log.skip(id, "retained: "+reason)
+		o.log.skip(id, "保留会话，"+reason)
 	}
 	return nil
 }
@@ -263,7 +282,7 @@ func (o *organizer) apply(plan []change) error {
 			}
 		}
 		if c.dest != "" && (o.noMove || c.busy) {
-			return errors.New("unsafe transfer")
+			return errors.New("无法安全迁移窗口")
 		}
 		if !c.changed() {
 			continue
@@ -330,14 +349,14 @@ func (o *organizer) apply(plan []change) error {
 			return e
 		}
 		if result.Done < 0 || result.Done > len(ops) {
-			return errors.New("invalid Rex write count")
+			return errors.New("Rex 返回的写入次数无效")
 		}
 		done[i] = result.Done
 		if result.Conflict && result.Done == 0 && len(keys) == 1 {
 			return errRevision
 		}
 		if result.Done != len(ops) {
-			return fmt.Errorf("Rex completed %d/%d operations: %s", result.Done, len(ops), result.Failed)
+			return fmt.Errorf("Rex 已完成 %d/%d 项操作，%s", result.Done, len(ops), result.Failed)
 		}
 		return nil
 	})
@@ -373,12 +392,12 @@ func (o *organizer) apply(plan []change) error {
 			case done[i] < 0:
 				status = "unconfirmed (missing ACK)"
 			case j >= done[i]:
-				o.log.skip(id, "not acknowledged after interruption")
+				o.log.skip(id, "操作中断，未收到确认")
 				continue
 			case !ok:
 				status = "unconfirmed (read-back failed)"
 				if readErr == nil {
-					err = errors.Join(err, fmt.Errorf("read-back mismatch: %s", id))
+					err = errors.Join(err, fmt.Errorf("读回结果与预期不符，%s", id))
 				}
 			case kind == "rename":
 				o.state[id] = digest(op.Label)
@@ -395,11 +414,11 @@ func (o *organizer) apply(plan []change) error {
 		c := expected[s.ID]
 		if c.dest != "" {
 			if len(s.Windows) > 0 || s.Label != c.Label {
-				return fmt.Errorf("source changed: %s", s.ID)
+				return fmt.Errorf("来源会话已变化，%s", s.ID)
 			}
 			sources[s.ID] = s.Revision
 		} else if s.Label != c.name {
-			return fmt.Errorf("session label mismatch: %s", s.ID)
+			return fmt.Errorf("会话名称与预期不符，%s", s.ID)
 		}
 		bySession[s.ID] = map[string]string{}
 		for _, w := range s.Windows {
@@ -412,7 +431,7 @@ func (o *organizer) apply(plan []change) error {
 		c := expected[id]
 		for _, w := range c.windows {
 			if v, ok := bySession[first(c.dest, id)][w.ID]; !ok || v != w.Label {
-				return fmt.Errorf("window read-back mismatch: %s", w.ID)
+				return fmt.Errorf("窗口读回结果与预期不符，%s", w.ID)
 			}
 		}
 	}
@@ -422,7 +441,7 @@ func (o *organizer) apply(plan []change) error {
 	// Rex 没有按 revision 原子检查并删除的接口。
 	if o.noCleanup {
 		for id := range sources {
-			o.log.skip(id, "cleanup disabled")
+			o.log.skip(id, "已关闭清理")
 		}
 		return nil
 	}
@@ -436,16 +455,16 @@ func (o *organizer) apply(plan []change) error {
 	}
 	for id := range sources {
 		if _, ok := removed[id]; !ok {
-			return fmt.Errorf("missing cleanup result for %s", id)
+			return fmt.Errorf("缺少 %s 的清理结果", id)
 		}
 		if reason := removed[id]; reason != "" {
-			o.log.skip(id, "retained: "+reason)
+			o.log.skip(id, "保留会话，"+reason)
 			continue
 		}
 		if slices.Contains(left, id) {
-			return fmt.Errorf("session still present: %s", id)
+			return fmt.Errorf("会话仍然存在，%s", id)
 		}
-		o.log.change("confirmed", "cleanup", id, expected[id].Label, "removed")
+		o.log.change("confirmed", "cleanup", id, expected[id].Label, "已删除")
 		delete(o.known, id)
 		delete(o.state, id)
 	}

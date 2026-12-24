@@ -65,7 +65,7 @@ macOS 版没有做苹果公证。用上面的命令安装不受影响；用浏�
 
 标题、路径、分支、命中片段和最近对话里会突出关键词。下划线和「近似」栏显示输入词与命中原词，语义栏单独标出 Jev 分数。设置 `RESUME_JEV_EVIDENCE=1` 后会再让 Jev 从已提供的原文中选一句，可能增加用量。只有能在同一候选原文里核对的片段才会显示为引文。概率只用于排序。
 
-[深色](docs/screens/normal.png) · [浅色](docs/screens/light.png) · [无色](docs/screens/plain.png) · [标识来源与许可](docs/identity.md)。支持 `NO_COLOR` 和 `RESUME_ASCII=1`。无可靠授权或无法在一行内忠实呈现的标识仅显示名称。
+[深色](docs/screens/normal.png) · [浅色](docs/screens/light.png) · [无色](docs/screens/plain.png) · [标识来源与许可](docs/identity.md)。Rex、Ghostty、kitty、iTerm2 和 WezTerm 支持在筛选栏、列表和预览中显示 14 种 agent 的内置图标。其他终端、tmux、GNU Screen 以及设置了 `NO_COLOR` 或 `RESUME_ASCII=1` 的环境使用文字标记。
 
 ### 筛选条件
 
@@ -193,7 +193,18 @@ resume --rename watch --model haiku   # 可选，异步补名
 
 ### Rex 命名选项
 
-优先复用原生会话名和终端标题，缺少标题时用关键词、项目名或 agent 名。只有显式加 `--model haiku` 或 `--model pi:提供方/模型ID` 才会推理，预览也可能产生费用。每批向所选 CLI 发送最多 12 条已核对的 8–180 字单行请求，筛查可能遗漏敏感信息。单次命令等待一批结果，超时 20 秒。监听时先执行本地整理，模型返回后重新核对窗口、标签和请求。执行时把标签及请求摘要写入 `~/.local/state/rex-rename/labels.json`，预览不保存结果。
+整理提示和选择器一样使用中文。下面的 `language` 控制生成的名称。会话按项目命名，窗口优先复用可用的原生会话名和终端标题。默认只在本地用关键词、项目名或 agent 名补足缺失的窗口标题。
+
+```sh
+resume --rename --rename-only --verbose        # 本地查看下一批能用模型补名的窗口数
+resume --rename --rename-only --model haiku    # 用 Claude Code 预览
+resume --rename apply --rename-only --model haiku
+pi --list-models                              # 也可将 haiku 换成 pi:提供方/模型ID
+```
+
+只有显式加 `--model` 才会调用模型。模型只处理缺少可用标题、有可核对且通过筛查的短请求的窗口。没有合格请求时会提示跳过。预览和执行会分别请求模型，可能产生两次费用，标题也可能不同。每批向所选 CLI 发送最多 12 条已核对的 8–180 字单行请求，筛查可能遗漏敏感信息。单次命令等待一批结果，超时 20 秒。
+
+监听时先执行本地整理，模型返回后重新核对窗口、标签和请求。执行时把标签和成功补名的请求摘要写入 `~/.local/state/rex-rename/labels.json`，预览不保存结果。失败后可以再次执行，监听期间会避免对同一请求循环重试。
 
 可选配置 `~/.config/resume/organize.json` 只在整理时读取。
 

@@ -55,13 +55,13 @@ func (e rexEvent) target(known map[string]rexSession) string {
 }
 
 func (o *organizer) watch(interval time.Duration) error {
-	fmt.Printf("Watching local Rex, rechecking every %s. Ctrl+C to stop.\n", interval)
+	fmt.Printf("正在监听本机 Rex，每隔 %s 重新检查。按 Ctrl+C 停止。\n", interval)
 	for o.ctx.Err() == nil {
 		o.follow(interval)
 		if o.ctx.Err() != nil {
 			break
 		}
-		fmt.Fprintln(os.Stderr, "Rex disconnected, retrying in 3s")
+		fmt.Fprintln(os.Stderr, "Rex 连接已断开，3 秒后重试")
 		select {
 		case <-o.ctx.Done():
 		case <-time.After(3 * time.Second):
