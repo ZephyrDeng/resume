@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 type fakeSession struct {
@@ -38,36 +39,44 @@ func fakeSessions(r *rand.Rand, from, n int) (out []fakeSession) {
 	return
 }
 
-func fakeSegment(list []fakeSession) *segment {
-	b := newBuilder()
-	for i, s := range list {
-		b.session(s.row, s.title, s.title, s.chunks)
-		le.PutUint64(b.rows[16*i:], uint64(s.row))
-	}
-	var out bytes.Buffer
-	b.write(&out)
-	return parseSegment(out.Bytes())
+func fakeIndex(segs ...*segment) (*index, [][]bool) {
+	x := &index{segs: segs}
+	return x, x.allowed(query{})
 }
 
+func finished(b *builder) *segment {
+	if err := b.finish(); err != nil {
+		panic(err)
+	}
+	s, err := parseSegment("", b.out.(*bytes.Buffer).Bytes())
+	if err != nil {
+		panic(err)
+	}
+	return s
+}
+
+func fakeSegment(list []fakeSession) *segment {
+	b := newBuilder(&bytes.Buffer{})
+	for _, s := range list {
+		b.add(&session{id: fmt.Sprint(s.row), title: s.title, t: s.row}, uint64(s.row), false, s.chunks)
+	}
+	return finished(b)
+}
+
+func rowOf(h hit) int64 { return int64(h.seg.stamp(h.i)) }
+
 // 同一批会话的几种存法，结果都要和标准答案一致
-func layouts(list, gone []fakeSession) map[string]*posts {
-	dead := map[int64]bool{}
-	for _, s := range gone {
-		dead[s.row] = true
+func layouts(list, gone []fakeSession) map[string][]*segment {
+	split := []*segment{fakeSegment(list[:20]), fakeSegment(list[20:21]), fakeSegment(list[21:])}
+	dead := fakeSegment(gone)
+	for i := range dead.dead {
+		dead.dead[i] = true
 	}
-	split := &posts{segs: []*segment{fakeSegment(list[:20]), fakeSegment(list[20:21]), fakeSegment(list[21:])}}
-	whole := newBuilder()
-	for _, s := range append(slices.Clone(split.segs), fakeSegment(gone)) {
-		whole.merge(s, dead)
+	whole := newBuilder(&bytes.Buffer{})
+	for _, s := range append(slices.Clone(split), dead) {
+		whole.merge(s)
 	}
-	var out bytes.Buffer
-	whole.write(&out)
-	return map[string]*posts{
-		"一块":      {segs: []*segment{fakeSegment(list)}},
-		"几块":      split,
-		"合并后":     {segs: []*segment{parseSegment(out.Bytes())}, dead: dead},
-		"作废的还没清掉": {segs: append(slices.Clone(split.segs), fakeSegment(gone)), dead: dead},
-	}
+	return map[string][]*segment{"一块": {fakeSegment(list)}, "几块": split, "合并后": {finished(whole)}, "作废的还没清掉": append(slices.Clone(split), dead)}
 }
 
 func Test相关度和SQLite的BM25一致(t *testing.T) {
@@ -114,8 +123,9 @@ func Test相关度和SQLite的BM25一致(t *testing.T) {
 				want[row] = max(want[row], -score)
 			}
 		}
-		for name, x := range layouts(list, gone) {
-			got := x.relevant(q, 1000)
+		for name, segs := range layouts(list, gone) {
+			x, ok := fakeIndex(segs...)
+			got := x.relevant(q, ok, 1000)
 			if len(got) != len(want) {
 				t.Errorf("%s 搜 %q：找到 %d 个，应为 %d", name, q, len(got), len(want))
 			}
@@ -124,14 +134,14 @@ func Test相关度和SQLite的BM25一致(t *testing.T) {
 				if name == "作废的还没清掉" { // 作废的段落仍计入词的稀有度，分数会差一点，只看找得全不全
 					last = 0
 				}
-				score := want[h.row]
+				score := want[rowOf(h)]
 				if last > 0 && score > last+1e-4 || score == 0 {
-					t.Errorf("%s 搜 %q：会话 %d 的位置不对（%f 排在 %f 后面）", name, q, h.row, score, last)
+					t.Errorf("%s 搜 %q：会话 %d 的位置不对（%f 排在 %f 后面）", name, q, rowOf(h), score, last)
 				}
-				if score == last && h.row > lastRow { // 造的会话行号越大越新
-					t.Errorf("%s 搜 %q：会话 %d 和 %d 同分，应为最近的在前", name, q, lastRow, h.row)
+				if score == last && rowOf(h) > lastRow { // 造的会话行号越大越新
+					t.Errorf("%s 搜 %q：会话 %d 和 %d 同分，应为最近的在前", name, q, lastRow, rowOf(h))
 				}
-				last, lastRow = score, h.row
+				last, lastRow = score, rowOf(h)
 			}
 		}
 	}
@@ -163,11 +173,12 @@ func Test字面命中和逐字查找一致(t *testing.T) {
 			}
 			want[s.row] = tier
 		}
-		for name, x := range layouts(list, gone) {
+		for name, segs := range layouts(list, gone) {
+			x, ok := fakeIndex(segs...)
 			got := map[int64]int{}
 			loose := false
-			for _, h := range x.literal(slices.Clone(terms)) {
-				got[h.row] = h.tier
+			for _, h := range x.literal(terms, ok) {
+				got[rowOf(h)] = h.tier
 				loose = loose || h.check
 			}
 			for row, tier := range want { // 需要核对原文的可以多给，不能漏
@@ -186,8 +197,8 @@ func Test长消息切段后照样搜得到(t *testing.T) {
 	for _, word := range []string{"订单", "checkout", "go.mod", "看订单失败", "改checkout页"} {
 		for pad := range 14 { // 让它落在切口附近的各个位置
 			text := strings.Repeat("。", 588+pad) + word + strings.Repeat("。", 600)
-			x := &posts{segs: []*segment{fakeSegment([]fakeSession{{1, "", chunks(&parsed{prompts: []string{text}})}})}}
-			if len(x.literal([]string{word})) != 1 {
+			x, ok := fakeIndex(fakeSegment([]fakeSession{{1, "", chunks(&parsed{prompts: []string{text}})}}))
+			if len(x.literal([]string{word}, ok)) != 1 {
 				t.Errorf("%s 前面有 %d 个字时搜不到", word, 588+pad)
 			}
 		}
@@ -217,15 +228,13 @@ func Test切词(t *testing.T) {
 
 // 数字编码的边界：段落号差、权重超过一个字节时也要读得回来
 func Test列表编码(t *testing.T) {
-	b := newBuilder()
+	b := newBuilder(&bytes.Buffer{})
 	want := map[int]int{0: 1, 127: 127, 255: 128, 256: 300, 70000: 5}
 	for _, doc := range slices.Sorted(maps.Keys(want)) {
 		b.list("w").add(doc, want[doc])
 	}
-	var out bytes.Buffer
-	b.write(&out)
 	got := map[int]int{}
-	parseSegment(out.Bytes()).each(0, func(doc, weight int) { got[doc] = weight })
+	finished(b).each(0, func(doc, weight int) { got[doc] = weight })
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Errorf("读回 %v，应为 %v", got, want)
 	}
@@ -269,11 +278,10 @@ func Test候选很多时和逐字查找一致(t *testing.T) {
 	w.run("--json") // 建索引
 	home = w.home
 	defer func() { home = os.Getenv("HOME") }()
-	db, err := openIndex()
+	x, err := openIndex()
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
 	for _, q := range []string{"go.mod", "a.b", ".b", "24/7", ".mo", "看订单失败", "单失", "a.b 看订单 a"} {
 		var want []string
 		for tier := range 3 {
@@ -292,23 +300,91 @@ func Test候选很多时和逐字查找一致(t *testing.T) {
 			}
 		}
 		for _, limit := range []int{1, 3, 10, 30, 100, 1000} {
-			x, err := openPosts(db)
-			if err != nil {
-				t.Fatal(err)
-			}
-			found, err := exact(db, x, q, limit)
-			if err != nil {
-				t.Fatal(err)
-			}
 			var got []string
-			for _, h := range found {
-				var id string
-				db.QueryRow("SELECT id FROM s WHERE row=?", h.row).Scan(&id)
-				got = append(got, id)
+			for _, h := range x.exact(strings.Fields(q), x.allowed(query{}), limit) {
+				got = append(got, text(h.seg.field(h.i, fID)))
 			}
 			if short := want[:min(limit, len(want))]; len(want) == 0 || !slices.Equal(got, short) {
 				t.Errorf("搜 %q 取 %d 条\n得到 %v\n应为 %v", q, limit, got, short)
 			}
 		}
+	}
+}
+
+// 日常用的那种查找和逐个比对的结果要一致
+func Test不分大小写的查找和拼写距离(t *testing.T) {
+	r := rand.New(rand.NewSource(4))
+	some := func(from string, n int) string {
+		letters := []rune(from)
+		var s []rune
+		for range n {
+			s = append(s, letters[r.Intn(len(letters))])
+		}
+		return string(s)
+	}
+	for range 20000 {
+		text, term := some("abABx.中é ", r.Intn(30)), some("abx.中é", 1+r.Intn(4))
+		if got, want := indexFold([]byte(text), term), strings.Index(lower(text), term); got != want {
+			t.Fatalf("在 %q 里找 %q 得到 %d，应为 %d", text, term, got, want)
+		}
+	}
+	var slow func(a, b string) int // 多、少、换一个字母，或相邻两个颠倒
+	slow = func(a, b string) int {
+		if a == "" || b == "" {
+			return len(a) + len(b)
+		}
+		cost := 1
+		if a[0] == b[0] {
+			cost = 0
+		}
+		d := min(slow(a[1:], b)+1, slow(a, b[1:])+1, slow(a[1:], b[1:])+cost)
+		if len(a) > 1 && len(b) > 1 && a[0] == b[1] && a[1] == b[0] {
+			d = min(d, slow(a[2:], b[2:])+1)
+		}
+		return d
+	}
+	for range 3000 {
+		a, b := some("abc", 1+r.Intn(5)), some("abc", r.Intn(7))
+		whole, front := slow(a, b), 99
+		for i := range len(b) + 1 {
+			front = min(front, slow(a, b[:i]))
+		}
+		for limit := 1; limit <= 2; limit++ {
+			if got := distance(a, []byte(b), limit, false); min(got, limit+1) != min(whole, limit+1) {
+				t.Fatalf("%q 到 %q 得到 %d，应为 %d", a, b, got, whole)
+			}
+			if got := distance(a, []byte(b), limit, true); min(got, limit+1) != min(front, limit+1) {
+				t.Fatalf("%q 到 %q 的开头得到 %d，应为 %d", a, b, got, front)
+			}
+		}
+	}
+}
+
+func Test日期筛选(t *testing.T) {
+	now := time.Date(2026, 3, 31, 15, 0, 0, 0, time.Local)
+	at := func(day, hour int) int64 { return time.Date(2026, 3, day, hour, 0, 0, 0, time.Local).UnixMilli() }
+	b := newBuilder(&bytes.Buffer{})
+	times := []int64{at(31, 14), at(31, 1), at(30, 23), at(28, 12), at(2, 0), at(1, 0) - 86400e3*40}
+	for _, t := range times {
+		b.add(&session{t: t}, 1, false, nil)
+	}
+	s := finished(b)
+	for v, want := range map[string]string{"today": "110000", "yesterday": "001000", "week": "111100", "month": "111110", "<2h": "100000", ">2h": "011111", "<4d": "111100", ">1w": "000011", "<1mo": "111110", "<1y": "111111", "<90m": "100000"} {
+		f, got := byDate(v, now), ""
+		for i := range times {
+			got += map[bool]string{true: "1", false: "0"}[f(s, i)]
+		}
+		if got != want {
+			t.Errorf("date:%s 得到 %s，应为 %s", v, got, want)
+		}
+	}
+	for _, v := range []string{"", "<", "<d", "<3", "<3x", "3d", "明天", "<99999999999999999999d"} {
+		if byDate(v, now) != nil {
+			t.Errorf("date:%s 不该认", v)
+		}
+	}
+	q := parseQuery("date:明天 登录 agent:nobody dir: agent:pi, a:b", now)
+	if q.text != "date:明天 登录 agent:nobody a:b" || len(q.rules) != 1 {
+		t.Errorf("%q %d", q.text, len(q.rules))
 	}
 }

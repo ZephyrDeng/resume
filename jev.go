@@ -2,13 +2,12 @@ package main
 
 import (
 	"bytes"
-	"database/sql"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
 	"os"
+	"os/exec"
 	"regexp"
 	"slices"
 	"sort"
@@ -37,41 +36,24 @@ type obj = map[string]any
 // 单个词分不出主次，只有多个词才值得自动调用
 func jevWorthwhile(q string) bool { return jevURL != "" && len(strings.Fields(q)) > 1 }
 
-func rerank(db *sql.DB, q string, list []*session) error {
+func rerank(ctx context.Context, q string, list []*session) error {
 	top := list[:min(len(list), jevCandidates)]
 	if len(top) < 2 {
 		return nil
 	}
 	criteria := obj{}
 	for i, s := range top {
-		if err := s.load(db); err != nil {
-			return err
-		}
 		criteria[fmt.Sprintf("s%d", i)] = obj{
 			"title": redact(s.title, 0, len(s.title)), "project": place(s.cwd), "date": time.UnixMilli(s.t).Format(time.DateOnly),
 			"first": cut(redact(s.prompts, 0, step(s.prompts, 0, 400)), 140), "hit": bestPassage(s.prompts+"\n"+s.replies, slices.Collect(tokens(strings.ToLower(q)))),
 		}
-		s.prompts, s.replies = "", ""
 	}
 	body, err := json.Marshal(obj{"model": jevModel, "state": obj{"query": redact(q, 0, len(q))}, "questions": obj{"pick": obj{
 		"type": "choice", "instructions": obj{"context": jevContext, "question": jevQuestion}, "criteria": criteria}}})
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequest("POST", jevURL+"/v1/systemone", bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if jevKey != "" {
-		req.Header.Set("Authorization", "Bearer "+jevKey)
-	}
-	res, err := (&http.Client{Timeout: 3 * time.Second}).Do(req)
-	if err != nil {
-		return errors.Unwrap(err) // 去掉外层的网址，只留原因
-	}
-	defer res.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+	raw, code, err := post(ctx, jevURL+"/v1/systemone", jevKey, body)
 	if err != nil {
 		return err
 	}
@@ -81,8 +63,8 @@ func rerank(db *sql.DB, q string, list []*session) error {
 		}
 		Error struct{ Message string }
 	}
-	if err := json.Unmarshal(raw, &out); res.StatusCode != 200 || err != nil || len(out.Answers.Pick.Probabilities) == 0 {
-		return fmt.Errorf("%d %s", res.StatusCode, cut(oneLine(first(out.Error.Message, string(raw))), 160))
+	if err := json.Unmarshal(raw, &out); code != "200" || err != nil || len(out.Answers.Pick.Probabilities) == 0 {
+		return fmt.Errorf("%s %s", code, cut(oneLine(first(out.Error.Message, string(raw))), 160))
 	}
 	p := map[*session]float64{}
 	for i, s := range top {
@@ -90,6 +72,32 @@ func rerank(db *sql.DB, q string, list []*session) error {
 	}
 	sort.SliceStable(top, func(i, j int) bool { return p[top[i]] > p[top[j]] })
 	return nil
+}
+
+// 用系统的 curl：把 net/http 编进来，每次启动都要多花 3 毫秒加载网络和安全框架，而多数时候用不到。
+// 网址、密钥和正文都从标准输入给，别的进程在命令行里看不到
+func post(ctx context.Context, url, key string, body []byte) (answer []byte, code string, err error) {
+	var in strings.Builder
+	set := func(name, value string) {
+		in.WriteString(name + ` = "` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`, "\r", `\r`).Replace(value) + "\"\n")
+	}
+	set("url", url)
+	set("header", "Content-Type: application/json")
+	set("header", "Expect:")
+	if key != "" {
+		set("header", "Authorization: Bearer "+key)
+	}
+	set("data-raw", string(body))
+	c := exec.CommandContext(ctx, "curl", "-q", "-sS", "--proto", "=http,https", "--max-time", "3", "--max-filesize", "1048576", "-w", "\n%{http_code}", "-K", "-")
+	c.Stdin = strings.NewReader(in.String())
+	out, err := c.Output()
+	if exit := (*exec.ExitError)(nil); errors.As(err, &exit) {
+		return nil, "", errors.New(cut(oneLine(string(exit.Stderr)), 160))
+	} else if err != nil {
+		return nil, "", err
+	}
+	at := bytes.LastIndexByte(out, '\n')
+	return out[:at], string(out[at+1:]), nil
 }
 
 // 约 200 字的一段，在它的 160 字节内出现的不同词最多

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -25,9 +26,7 @@ import (
 // 用临时 HOME 端到端跑 CLI：测试程序带着 RESUME_CLI=1 重新执行自己，就是 resume 本身
 func TestMain(m *testing.M) {
 	if os.Getenv("RESUME_CLI") != "" {
-		if d, err := time.ParseDuration(os.Getenv("MARKS_WITHIN")); err == nil {
-			marksWithin = d
-		}
+		pretend()
 		main()
 		return
 	}
@@ -37,12 +36,11 @@ func TestMain(m *testing.M) {
 			panic(err)
 		}
 		defer os.RemoveAll(fakes)
-		// 假 rex 只记录参数；会话 1 当作正在 pane 里跑
-		scripts := map[string]string{"rex": `[ -n "$REX_SLOW" ] && sleep "$REX_SLOW"
-case "$1 $2" in
+		// 假 rex 只记录参数；进程 4242 在它唯一的 pane 里
+		scripts := map[string]string{"rex": `case "$1 $2" in
   "session ls") echo '{"sessions":[{"session_id":"session:s","label":"工作"}]}';;
   "block ls") echo '{"blocks":[{"block_id":"block:b"}]}';;
-  "block call") [ "$3 $4" = "-s session:s" ] && echo '{"records":[{"command":["claude","--resume","` + id(1) + `"]}]}';;
+  "block call") [ "$3 $4" = "-s session:s" ] && echo '{"child":{"pid":4241},"foreground":{"pid":4242}}';;
   *) echo "$@" >> "$HOME/rex.log";;
 esac`}
 		for _, a := range []string{"claude", "codex", "pi", "agy"} { // 免得测试真的打开 agent
@@ -59,6 +57,27 @@ esac`}
 }
 
 var fakes string // 放假命令的目录，所有测试共用
+
+// 假的进程表：会话 1 正在 Rex 里跑，我们自己在另一个 pane（TERMINAL 指定别的终端，INSIDE 表示由会话 1 启动）
+func pretend() {
+	parent, app := 11, first(os.Getenv("TERMINAL"), "rex")
+	if os.Getenv("INSIDE") != "" {
+		parent = 4242
+	}
+	system = processes{
+		all: func() []proc {
+			return []proc{{pid: 10, name: "rex"}, {pid: 11, name: app}, {pid: 4242, ppid: 10, tty: "/dev/ttys042", name: "claude"}, {pid: os.Getpid(), ppid: parent, tty: "/dev/ttys001", name: "resume"}}
+		},
+		args: func(pid int) []string {
+			if pid == 4242 {
+				return []string{"claude", "--resume", id(1)}
+			}
+			return nil
+		},
+		cwd:   func(int) string { return "" },
+		files: func(int) []string { return nil },
+	}
+}
 
 type M = map[string]any
 
@@ -212,9 +231,7 @@ func Test标注状态_没有会话的工作树也能找到(t *testing.T) {
 	w.match(w.run("订单").stdout, "在跑")
 	w.match(w.run("修登录").stdout, "目录已删")
 	w.match(w.run("老会话").stdout, "归档")
-	w.match(w.run("shell", "lonely").stdout, "shell .*feat/lonely")
-	w.equal(strings.Count(w.run("--rows", "没有这种内容").stdout, "\n"), 1) // 只剩说明行，没有可选的空行
-	w.match(w.run("--preview", id(4), "登录").stdout, `重建工作树[\s\S]*命中[\s\S]*修登录`)
+	w.match(w.run("shell", "lonely").stdout, "工作树 .*feat/lonely")
 }
 
 func Test在跑的会话聚焦原pane(t *testing.T) {
@@ -318,9 +335,13 @@ func TestJev重排_失败时沿用本地排序(t *testing.T) {
 	w.write(w.home+"/.pi/agent/sessions/x/c.jsonl", jsonl(M{"type": "session", "id": id(9), "cwd": w.repo},
 		piMessage("2026-12-05T00:00:00Z", "登录 页面 报错")))
 	var body string
+	var mu sync.Mutex
 	calls, status := 0, 200
+	locked := func(f func()) { mu.Lock(); defer mu.Unlock(); f() }
 	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		defer mu.Unlock()
 		body, calls = r.URL.Path+" "+r.Header.Get("Authorization")+" "+string(b), calls+1
 		rw.WriteHeader(status)
 		// 把本地第二名判为最像
@@ -330,30 +351,28 @@ func TestJev重排_失败时沿用本地排序(t *testing.T) {
 	first := w.run("登录", "页面")
 	local := first.stdout
 	w.equal(first.stderr, "") // 没配置就不联网，也不提它
-	w.match(w.run("--rows", "登录 页面").stdout, `^\t回车 恢复 · Tab 多选 · Ctrl-O 新窗口\n`)
 	w.env = append(w.env, "RESUME_JEV_URL="+srv.URL+"/", "RESUME_JEV_KEY=k1", "RESUME_JEV_MODEL=m1")
 
 	w.match(strings.Split(local, "\n")[1], id(7))
 	r := w.run("登录", "页面")
 	w.match(strings.Split(r.stdout, "\n")[1], id(9))
 	w.equal(r.stderr, "")
-	w.match(body, `^/v1/systemone Bearer k1 .*"model":"m1"`)
-	w.match(body, "token=<redacted>|token=\\\\u003credacted")
-	if strings.Contains(body, "abcdef123456") {
-		t.Error("密钥发出去了")
-	}
-
-	w.match(w.run("--jev-rows", "登录 页面").stdout, `^\t已由 Jev 重排.*\n`+id(9))
-	w.equal(calls, 2)
+	locked(func() {
+		w.match(body, `^/v1/systemone Bearer k1 .*"model":"m1"`)
+		w.match(body, "token=<redacted>|token=\\\\u003credacted")
+		if strings.Contains(body, "abcdef123456") {
+			t.Error("密钥发出去了")
+		}
+	})
 	w.run("登录")
-	w.run("--rows", "登录 页面")
-	w.equal(calls, 2) // 单个词、打字过程中都不调用
-
-	status = 429
+	w.run("登录", "agent:pi")
+	locked(func() {
+		w.equal(calls, 1) // 单个词不调用，筛选条件不算词
+		status = 429
+	})
 	r = w.run("登录", "页面")
 	w.equal(r.stdout, local)
 	w.match(r.stderr, "Jev 不可用.*429")
-	w.match(w.run("--jev-rows", "登录 页面").stdout, `^\tJev 不可用.*429.*\n`+id(7))
 }
 
 func Test脱敏(t *testing.T) {
@@ -379,21 +398,21 @@ func Test脱敏(t *testing.T) {
 }
 
 // 屏幕上出现过的全部内容
-type screen struct {
+type output struct {
 	sync.Mutex
-	bytes.Buffer
+	all bytes.Buffer
 }
 
-func (s *screen) Write(b []byte) (int, error) {
+func (s *output) Write(b []byte) (int, error) {
 	s.Lock()
 	defer s.Unlock()
-	return s.Buffer.Write(b)
+	return s.all.Write(b)
 }
 
-func (s *screen) shows(text string) bool {
+func (s *output) shows(text string) bool {
 	s.Lock()
 	defer s.Unlock()
-	return bytes.Contains(s.Bytes(), []byte(text))
+	return bytes.Contains(s.all.Bytes(), []byte(text))
 }
 
 const until = "等到屏幕上有："
@@ -409,7 +428,7 @@ func (w *world) pick(query string, steps ...string) string {
 		args = []string{"-q", "-c", strings.ReplaceAll(inTerminal, "$0", os.Args[0]), "/dev/null"}
 	}
 	c := exec.CommandContext(ctx, "script", args...)
-	var out screen
+	var out output
 	c.Stdout, c.Stderr = &out, &out
 	c.Env, c.WaitDelay = append(append(os.Environ(), w.env...), "TERM=xterm-256color", "SHELL=/bin/sh"), time.Second
 	keys, err := c.StdinPipe()
@@ -440,32 +459,33 @@ func (w *world) pick(query string, steps ...string) string {
 	if <-done; missed != "" {
 		w.Errorf("屏幕上一直没有出现「%s」", missed)
 	}
-	return out.String()
+	return out.all.String()
 }
 
 func Test选择器打开就有列表_选中即恢复(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
-	w.env = append(w.env, "FZF_DEFAULT_OPTS=--bind=load:accept") // 列表加载完就回车
-	w.match(w.pick("画架构图"), "假的 agy --conversation "+id(6))
+	w.run() // 先建好索引
+	w.match(w.pick("画架构图", until+"画架构图", "\r"), "假的 agy --conversation "+id(6))
+	w.match(w.pick("", until+"● ", "订单", until+"排查 100%_失败", "\r"), "正在跑，已切到 Rex「工作」")
 }
 
-func Test选择器不等Rex_答完再补标记(t *testing.T) {
+func Test首次运行边建索引边显示(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
-	w.env = append(w.env, "REX_SLOW=.5") // 问三轮，共 1.5 秒
-	const title, esc = "排查 100%_失败", "\x1b"
-	for within, steps := range map[string][]string{
-		"20s":   {until + "在跑", esc},
-		"300ms": {until + title, "2500ms", "订", until + "在跑", esc}, // 答得太晚就不动列表，按键后才有
-	} {
-		w.env = append(w.env, "MARKS_WITHIN="+within)
-		out := w.pick("", steps...)
-		first, _, _ := strings.Cut(out, "在跑")
-		if !strings.Contains(first, title) || strings.Contains(first, "订\x1b") != (within == "300ms") {
-			t.Errorf("时限 %s：标记出现之前的画面不对\n%q", within, first[max(0, len(first)-900):])
-		}
-	}
+	w.match(w.pick("", until+"画架构图", "画架构图", until+id(6), "\r"), "假的 agy --conversation "+id(6))
+}
+
+func Test选择器里切到工作树再进会话(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.run()
+	const views, enter = "\x14", "\r"
+	out := w.pick("", until+"工作树 4", views, until+"T9-lonely", "T1-recorded", until+"目录已删", enter, until+"Esc 返回", until+"记了分支的树", enter)
+	w.match(out, "已重建工作树 .*T1-recorded")
+	w.match(out, "假的 claude --resume "+id(3))
+	w.match(w.pick("", until+"工作树 4", views, "lonely", until+"无会话", "\x0f"), "已在 Rex 恢复：T9-lonely")
+	w.match(w.rexLog(), "-c "+w.trees+"/T9-lonely .*sh -l")
 }
 
 func Test选择器停顿后自动重排(t *testing.T) {
@@ -524,19 +544,20 @@ func TestJSON输出给agent用(t *testing.T) {
 	got := w.json("订单")[0]
 	w.equal(got.Excerpts[0], "你：…排查 100%_失败 的订单…")
 	got.Excerpts, got.Time = nil, ""
-	w.equal(fmt.Sprint(got), fmt.Sprint(item{ID: id(1), Agent: "claude", State: "running", Title: "排查 100%_失败 的订单", Cwd: w.repo, Branch: "main",
+	w.equal(fmt.Sprint(got), fmt.Sprint(item{Kind: "session", ID: id(1), Agent: "claude", State: "running", Title: "排查 100%_失败 的订单", Cwd: w.repo, Branch: "main",
 		File: w.home + "/.claude/projects/p1/" + id(1) + ".jsonl"}))
 	w.equal(w.json("修登录")[0].State, "dir_deleted")
 	w.equal(w.json("老会话")[0].State, "archived")
 	w.equal(w.json("画架构图")[0].State, "ready")
 	w.equal(w.json("lonely")[0].File, "")
+	w.equal(w.json("lonely")[0].Kind, "worktree")
 	w.equal(w.run("没有这种内容", "--json").stdout, "[]\n") // 选项放在后面也认
 }
 
 func Test列表不含正在调用它的会话(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
-	w.env = append(w.env, "PI_SESSION_ID="+id(4), "REX_BLOCK=block:b") // 会话 1 在这个 pane 里
+	w.env = append(w.env, "PI_SESSION_ID="+id(4), "INSIDE=1")
 	w.equal(len(w.json("修登录")), 0)
 	w.equal(len(w.json("订单")), 0)
 	w.match(w.run("订单").stdout, "没有匹配")
@@ -561,18 +582,17 @@ func Test写错的选项报错_不当成关键词(t *testing.T) {
 	w.match(w.run("--", "--limit").stdout, "没有匹配")
 }
 
-func Test没装Rex时不动工作树_并说明怎么恢复(t *testing.T) {
+func Test终端不能开新窗口时不动工作树_并说明怎么恢复(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
 	git, _ := exec.LookPath("git")
 	os.Mkdir(w.home+"/norex", 0o755)
 	os.Symlink(git, w.home+"/norex/git")
-	w.env = append(w.env, "PATH="+w.home+"/norex:/usr/bin:/bin")
+	w.env = append(w.env, "PATH="+w.home+"/norex:/usr/bin:/bin", "TERMINAL=alacritty")
 	r := w.run("-o", id(3))
 	w.equal(r.code, 1)
-	w.match(r.stderr, "需要 Rex.*resume "+id(3))
+	w.match(r.stderr, "不能由程序开新窗口.*resume "+id(3))
 	w.equal(exists(w.trees+"/T1-recorded"), false)
-	w.match(w.run("--rows", "").stdout, `^\t回车 恢复\n`)
 }
 
 func Test没配归档目录时_删掉的会话照样消失(t *testing.T) {
@@ -585,13 +605,23 @@ func Test没配归档目录时_删掉的会话照样消失(t *testing.T) {
 	w.equal(len(w.json("修登录")), 0)
 }
 
-func Test索引写不了时说明要放行哪些目录(t *testing.T) {
+func Test索引写不了时_有旧的就用旧的(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
-	w.write(w.home+"/.cache/resume/index.db/x", "") // 同名目录，数据库打不开
+	cache := w.home + "/.cache/resume"
+	os.MkdirAll(cache, 0o700)
+	os.Chmod(cache, 0o500)
 	r := w.run("--json", "订单")
 	w.equal(r.code, 1)
-	w.match(r.stderr, "打不开 .*~/.local/share/resume")
+	w.match(r.stderr, "写不了索引.*~/.local/share/resume")
+	os.Chmod(cache, 0o700)
+	w.run()
+	w.pi(1, "紫色大象")
+	os.Chmod(cache+"/lock", 0o400)
+	os.Chmod(cache, 0o500)
+	defer os.Chmod(cache, 0o700)
+	w.equal(len(w.json("订单")), 1)
+	w.equal(len(w.json("紫色大象")), 0)
 }
 
 func (w *world) pi(n int, text string) string {
@@ -601,16 +631,15 @@ func (w *world) pi(n int, text string) string {
 	return f
 }
 
-func Test会话多到合并成整块后_增删改照样生效(t *testing.T) {
+func Test增删改很多次后_结果不丢不重_块也不会越攒越多(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
 	var last string
-	for n := range maxPending + 20 {
+	for n := range 220 {
 		last = w.pi(n, fmt.Sprintf("批量会话 第%d号 共同话题", n))
 	}
-	wholes := func() int { l, _ := filepath.Glob(w.home + "/.cache/resume/posts-*"); return len(l) }
+	blocks := func() []string { l, _ := filepath.Glob(w.home + "/.cache/resume/seg-*"); return l }
 	w.equal(w.json("第7号")[0].Title, "批量会话 第7号 共同话题")
-	w.equal(wholes(), 1)
 
 	w.pi(7, "改过的内容 紫色大象")
 	os.Remove(last)
@@ -619,28 +648,28 @@ func Test会话多到合并成整块后_增删改照样生效(t *testing.T) {
 	for _, s := range w.json("第7号") {
 		w.equal(strings.Contains(s.Title, "第7号"), false)
 	}
-	w.equal(strings.Contains(w.run(fmt.Sprintf("第%d号", maxPending+19)).stdout, fmt.Sprintf("第%d号", maxPending+19)), false)
+	w.equal(strings.Contains(w.run("第219号").stdout, "第219号"), false)
 
-	for range 2 { // 再攒够两次，旧的整块要清掉，内容不能丢也不能重复
-		for n := range maxPending + 1 {
-			w.pi(1000+n, fmt.Sprintf("新一批 第%d号 %d", n, time.Now().UnixNano()))
-		}
-		w.equal(len(w.json("紫色大象")), 1)
+	for n := range 12 {
+		w.pi(1000+n%3, fmt.Sprintf("新一批 第%d号", n))
+		w.equal(len(w.json("新一批", fmt.Sprintf("第%d号", n))) > 0, true)
 	}
-	w.equal(wholes(), 2)
-	w.equal(w.json("新一批", "第5号")[0].Title[:len("新一批 第5号")], "新一批 第5号")
+	w.equal(len(w.json("紫色大象")), 1)
+	w.equal(w.json("新一批", "第11号")[0].Title, "新一批 第11号")
+	if n := len(blocks()); n > 4 {
+		t.Errorf("攒了 %d 块", n)
+	}
 
-	files, _ := filepath.Glob(w.home + "/.cache/resume/posts-*") // 清缓存的工具只删了其中一个文件，要能自己重建
-	for _, f := range files {
-		os.Remove(f)
-	}
+	os.Remove(blocks()[0]) // 清缓存的工具只删了其中一个文件，要能自己重建
+	w.equal(len(w.json("紫色大象")), 1)
+	os.Truncate(blocks()[0], 1000)
 	w.equal(len(w.json("紫色大象")), 1)
 }
 
 func Test几个进程同时首次运行(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
-	for n := range maxPending + 50 {
+	for n := range 250 {
 		w.pi(n, fmt.Sprintf("批量会话 第%d号", n))
 	}
 	out := make(chan result)
@@ -680,4 +709,48 @@ func Test字面命中不受切词影响(t *testing.T) {
 	}
 	w.equal(len(w.json("C++")), 2) // 第二个只命中 c，排在后面
 	w.match(w.json("cafe")[0].Title, "café")
+}
+
+func Test筛选条件(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	for q, want := range map[string]string{
+		"agent:claude":             "1 3",
+		"agent:claude,agy":         "1 3 6",
+		"agent:cl":                 "1 3", // 名字可以只写开头
+		"-agent:claude,codex":      "4 6",
+		"agent:claude,!codex":      "1 3",
+		"dir:APP":                  "1 3 4 6",
+		"dir:app,!worktrees":       "1 6",
+		"-dir:worktrees 记了":        "",
+		"date:>1w agent:codex":     "5",
+		"agent:claude 结账页 dir:T1-": "3",
+		"没有的agent:claude":          "",
+	} {
+		var got []string
+		for _, s := range w.json(strings.Fields(q)...) {
+			if s.Kind == "session" {
+				got = append(got, s.ID[7:8])
+			}
+		}
+		slices.Sort(got)
+		w.equal(q+" → "+strings.Join(got, " "), q+" → "+want)
+	}
+}
+
+func Test拼错也能找到(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.pi(1, "给 authentication 加 middleware")
+	w.pi(2, "authentication 失败时重试")
+	w.pi(3, "middleware 的 middleware")
+	for q, want := range map[string]int{"authentication midleware": 1, "autentication 重试": 2, "middlewrae": 3, "authentcaion 失败": 2} {
+		if got := w.json(strings.Fields(q)...); len(got) == 0 || !strings.HasSuffix(got[0].ID[:8], fmt.Sprint(want)) {
+			t.Errorf("搜 %q 得到 %v", q, got)
+		}
+	}
+	w.equal(len(w.json("zuthentication")), 0) // 首字母错的不找
+	w.pi(4, "把 middlewave 改名")
+	w.equal(w.json("middlewave", "没有的词")[0].Title, "把 middlewave 改名") // 少见的词真有人写过，就先给它
+	w.equal(len(w.json("1235")), 0)
 }

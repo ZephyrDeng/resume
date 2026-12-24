@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -105,10 +106,9 @@ func main() {
 		show("BM25 基线", st.name, s, nil)
 	}
 	var notes []string
-	for _, t := range tools {
-		if t.bin == "" {
-			continue
-		}
+	tools = slices.DeleteFunc(tools, func(t tool) bool { return t.bin == "" })
+	for i := range tools {
+		t := &tools[i]
 		t.bin, err = exec.LookPath(t.bin)
 		check(err)
 		if !*per {
@@ -123,20 +123,35 @@ func main() {
 			for i, s := range t.each(root, qs, styles) {
 				show(t.name, styles[i].name, s, nil)
 			}
-			continue
 		}
-		for _, st := range styles {
-			var s score
-			var times []time.Duration
-			var peak int64
-			for _, q := range qs { // 逐条跑，计时才准
+	}
+	if *per {
+		return
+	}
+	words := make([][]string, len(styles))
+	for i, st := range styles {
+		for _, q := range qs {
+			words[i] = append(words[i], st.of(q))
+		}
+	}
+	for i := range qs {
+		qs[i].Bodies = nil
+	}
+	bodies, bm, styles[1].of = nil, nil, nil
+	debug.FreeOSMemory() // 自己占着几 GB 时，每次启动子进程都要多花十几毫秒
+	for i, st := range styles {
+		scores, times, peaks := make([]score, len(tools)), make([][]time.Duration, len(tools)), make([]int64, len(tools))
+		for j, q := range qs { // 一条一条跑，各工具轮流，机器忙起来时一起慢
+			for k, t := range tools {
 				start := time.Now()
-				out, rss := t.run(pool, t.search(st.of(q)))
-				times, peak = append(times, time.Since(start)), max(peak, rss)
-				s.add(q, t.parse(out))
+				out, rss := t.run(pool, t.search(words[i][j]))
+				times[k], peaks[k] = append(times[k], time.Since(start)), max(peaks[k], rss)
+				scores[k].add(q, t.parse(out))
 			}
-			notes = append(notes, fmt.Sprintf("%s：搜「%s」内存峰值 %d MB", t.name, st.name, peak>>20))
-			show(t.name, st.name, s, times)
+		}
+		for k, t := range tools {
+			notes = append(notes, fmt.Sprintf("%s：搜「%s」内存峰值 %d MB", t.name, st.name, peaks[k]>>20))
+			show(t.name, st.name, scores[k], times[k])
 		}
 	}
 	fmt.Println("\n" + strings.Join(notes, "\n"))
@@ -243,7 +258,7 @@ func (t tool) parse(out string) (ids []string) {
 	return
 }
 
-// 每题一个独立的 HOME，会话文件用硬链接；建一次索引，搜各种查询
+// 每题一个独立的 HOME，会话文件是复制的（建过硬链接的文件，在 APFS 上以后每次查询都慢几倍，会拖累全量那组的计时）；建一次索引，搜各种查询
 func (t tool) each(root string, qs []question, styles []style) []score {
 	total := make([]score, len(styles))
 	var mu sync.Mutex
@@ -256,9 +271,13 @@ func (t tool) each(root string, qs []question, styles []style) []score {
 				check(err)
 				check(os.MkdirAll(home+"/.claude/projects/-work", 0o755))
 				for _, id := range q.Sessions {
-					if err := os.Link(sessionFile(root+"/home", id), sessionFile(home, id)); !os.IsExist(err) {
-						check(err)
-					}
+					from, to := sessionFile(root+"/home", id), sessionFile(home, id)
+					st, err := os.Stat(from)
+					check(err)
+					b, err := os.ReadFile(from)
+					check(err)
+					check(os.WriteFile(to, b, 0o644))
+					check(os.Chtimes(to, st.ModTime(), st.ModTime()))
 				}
 				if t.index != nil {
 					t.run(home, t.index)

@@ -1,6 +1,6 @@
 ---
 name: resume-session
-description: 用 resume CLI 找回本机过去的 Claude Code / Codex / pi / Antigravity（agy）会话，说明当时做了什么，或在原来的工作树里重新打开。用户说「找一下之前那个会话」「上次做 X 的 session」「恢复那个 worktree」「接着之前的聊」，或需要从历史对话里查当时的结论时使用。Find, read or reopen past coding-agent sessions on this machine.
+description: 用 resume CLI 找回本机过去的 Claude Code / Codex / pi / Antigravity（agy）/ Cursor / Copilot 等 14 种编程 agent 的会话，说明当时做了什么，或在原来的工作树里重新打开。用户说「找一下之前那个会话」「上次做 X 的 session」「恢复那个 worktree」「接着之前的聊」，或需要从历史对话里查当时的结论时使用。Find, read or reopen past coding-agent sessions on this machine.
 ---
 
 # resume-session
@@ -18,24 +18,27 @@ mkdir -p ~/.local/bin && curl -fsSL "https://github.com/ZephyrDeng/resume/releas
 ```bash
 resume --json 登录 白屏          # 前 20 条，最像的在前
 resume --json                    # 最近的会话
-resume --json codex shop 登录    # agent 名、项目名、分支、目录都能当关键词
+resume --json shop 登录          # 项目名、分支、目录都能当关键词
+resume --json agent:codex dir:shop 'date:<7d' 登录   # 筛选条件；< 和 > 要加引号
 ```
 
 返回 JSON 数组，没有结果是 `[]`：
 
 | 字段 | 含义 |
 |---|---|
+| `kind` | `session` 是会话；`worktree` 是还没有会话的工作树，它的 `id` 就是路径 |
 | `id` | 会话 id，后面两步用它 |
-| `agent` | `claude` `codex` `pi` `agy`；`shell` 是没有会话的工作树 |
+| `agent` | `claude` `codex` `pi` `agy` `cursor` `grok` `copilot` `copilot-vscode` `opencode` `crush` `kimi` `hermes` `vibe` `fx`；工作树是 `shell` |
 | `state` | `ready` 可直接恢复；`running` 正开着；`dir_deleted` 目录已删，恢复时会尽量重建；`archived` 在归档目录，恢复时先拷回 |
 | `time` `title` `cwd` `branch` | 最后活动时间、标题、目录、分支 |
-| `file` | 原始记录（JSONL，可能是 `.zst`） |
+| `file` | 原始记录，多数是 JSONL（可能是 `.zst`），有的 agent 是 SQLite 数据库 |
 | `excerpts` | 命中的原文，「你」是用户说的，其余是 agent 说的 |
 
-- 关键词用 2 到 4 个最有辨识度的词，空格分开；整句话效果差。没找到就换同义词、换中英文、减少词数再搜。
+- 关键词用 2 到 4 个最有辨识度的词，空格分开；整句话效果差。没找到就换同义词、换中英文、减少词数再搜。英文拼错一两个字母不影响。
+- 筛选条件：`agent:a,b`、`dir:文字`、`date:today|yesterday|week|month|<2d|>1w`（单位 m h d w mo y）；前面加 `-` 或值前加 `!` 是排除。用户提到时间、项目或 agent 时优先用它们缩小范围。
 - 你自己当前这个会话不会出现在结果里。
 - 首次运行要建索引，可能要一分钟。
-- 报「打不开 …/index.db」说明沙箱不让写 `~/.cache/resume` 和 `~/.local/share/resume`，申请放行后重试。
+- 报「写不了索引」说明沙箱不让写 `~/.cache/resume` 和 `~/.local/share/resume`，申请放行后重试。
 
 ## 2. 确认
 
@@ -56,12 +59,12 @@ resume --show <id> [关键词…]     # 目录、分支、恢复方式、命中�
 用户要求打开时：
 
 ```bash
-resume -o <id> [<id>…]           # 在 Rex 新窗口恢复；已经开着的会切过去
+resume -o <id> [<id>…]           # 在新的终端窗口恢复；已经在跑的会切过去
 ```
 
 它会改动本机：目录已删时执行 `git worktree add` 重建，归档的会话会拷回原位置。所以只在用户要求打开时运行。
 
-没装 Rex 时它会报错并且什么都不改。这时让用户自己在终端运行 `resume <id>`，回车恢复。不要在你的 shell 里直接启动 `claude --resume` 之类的命令，它们需要交互终端。
+支持 Rex、tmux、Ghostty、iTerm2、Terminal、WezTerm、kitty。在别的终端里它会报错并且什么都不改，这时让用户自己在终端运行 `resume <id>`，回车恢复。不要在你的 shell 里直接启动 `claude --resume` 之类的命令，它们需要交互终端。
 
 ## 注意
 

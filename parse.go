@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"io"
@@ -25,6 +26,7 @@ type parsed struct {
 	hidden, yolo                  bool
 	t                             int64 // 最后一条消息的毫秒时间戳
 	prompts, replies              []string
+	mine                          []bool // 按发言顺序，每条是不是你说的
 }
 
 // 四家记录的字段并在一起，各取所需；字段名大小写不敏感
@@ -124,34 +126,39 @@ var readers = map[string]struct {
 }
 
 func parse(agent, file string) (*parsed, error) {
-	f, err := os.Open(file)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	var in io.Reader = f
-	if strings.HasSuffix(file, ".zst") {
-		z, err := zstd.NewReader(f, zstd.WithDecoderConcurrency(1))
-		if err != nil {
-			return nil, err
-		}
-		defer z.Close()
-		in = z
-	}
 	rd, s := readers[agent], &parsed{}
-	for lines := bufio.NewReaderSize(in, 1<<16); ; {
-		line, err := lines.ReadBytes('\n')
-		if err != nil && err != io.EOF {
-			return nil, err
-		}
+	return s, eachLine(file, func(line []byte) {
 		for _, w := range rd.wanted {
 			if bytes.Contains(line, []byte(w)) {
 				s.add(line, rd.read)
 				break
 			}
 		}
-		if err == io.EOF {
-			return s, nil
+	})
+}
+
+func eachLine(file string, use func(line []byte)) error {
+	f, err := os.Open(file)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	var in io.Reader = f
+	if strings.HasSuffix(file, ".zst") {
+		z, err := zstd.NewReader(f, zstd.WithDecoderConcurrency(1))
+		if err != nil {
+			return err
+		}
+		defer z.Close()
+		in = z
+	}
+	for lines := bufio.NewReaderSize(in, 1<<16); ; {
+		line, err := lines.ReadBytes('\n')
+		if err != nil && err != io.EOF {
+			return err
+		}
+		if use(line); err == io.EOF {
+			return nil
 		}
 	}
 }
@@ -162,21 +169,56 @@ func (s *parsed) add(line []byte, read func(*record, *parsed) (string, json.RawM
 		return
 	}
 	role, content, at := read(&d, s)
+	s.say(role, textOf(content), clock(at))
+}
+
+// 记下一句话。at 是毫秒，不知道就填 0
+func (s *parsed) say(role, text string, at int64) {
 	if role != "user" && role != "assistant" {
 		return
 	}
-	text := clean(textOf(content))
-	if text == "" {
+	if text = clean(text); text == "" {
 		return
 	}
+	s.mine = append(s.mine, role == "user")
 	if role == "user" {
 		s.prompts = append(s.prompts, text)
 	} else {
 		s.replies = append(s.replies, text)
 	}
-	if ts, err := time.Parse(time.RFC3339, at); err == nil {
-		s.t = max(s.t, ts.UnixMilli())
+	s.t = max(s.t, at)
+}
+
+// 存成「长度<<1 | 是不是你说的」，配合拼在一起的 prompts、replies 就能还原对话
+func (s *parsed) turns() (out []byte) {
+	p, r := s.prompts, s.replies
+	for _, mine := range s.mine {
+		if mine {
+			out, p = binary.AppendUvarint(out, uint64(len(p[0])<<1|1)), p[1:]
+		} else {
+			out, r = binary.AppendUvarint(out, uint64(len(r[0])<<1)), r[1:]
+		}
 	}
+	return
+}
+
+// 会话里没记时间的，用文件的修改时间
+func (s *parsed) untimed(file string) error {
+	if s.t != 0 {
+		return nil
+	}
+	st, err := os.Stat(file)
+	if err == nil {
+		s.t = st.ModTime().UnixMilli()
+	}
+	return err
+}
+
+func clock(at string) int64 {
+	if t, err := time.Parse(time.RFC3339, at); err == nil {
+		return t.UnixMilli()
+	}
+	return 0
 }
 
 // 个别字段类型对不上时，其余字段照常可用

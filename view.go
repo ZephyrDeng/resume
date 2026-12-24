@@ -1,12 +1,9 @@
 package main
 
 import (
-	"database/sql"
 	"fmt"
-	"os"
 	"path"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -42,13 +39,6 @@ func lowerBytes(b []byte) {
 			b[i] = c + 32
 		}
 	}
-}
-
-func charWidth(c rune) int {
-	if c > 0x2e80 {
-		return 2
-	}
-	return 1
 }
 
 // 补齐或截短到 n 列，截短时留结尾
@@ -93,7 +83,7 @@ func place(cwd string) string {
 
 var stateLabel = map[string]string{"running": "在跑", "archived": "归档", "dir_deleted": "目录已删"}
 
-func state(s *session, live map[string]pane) string {
+func state(s *session, live map[string]running) string {
 	if _, ok := live[s.id]; ok {
 		return "running"
 	}
@@ -106,21 +96,21 @@ func state(s *session, live map[string]pane) string {
 	return "ready"
 }
 
-func line(s *session, live map[string]pane) string {
-	placeWidth := 30
-	if n, err := strconv.Atoi(os.Getenv("FZF_COLUMNS")); err == nil && n < 120 {
-		placeWidth = 16 // 窄窗口把宽度让给标题
+// 重定向输出里的一行
+func line(s *session, live map[string]running) string {
+	kind := s.agent
+	if s.agent == "shell" {
+		kind = "工作树"
 	}
-	return fmt.Sprintf("%s %-6s %s %s %s", when(s.t), s.agent, fit(stateLabel[state(s, live)], 8), fit(place(s.cwd), placeWidth), s.title)
+	return fmt.Sprintf("%s %s %s %s %s", when(s.t), fit(kind, 8), fit(stateLabel[state(s, live)], 8), fit(place(s.cwd), 30), s.title)
 }
 
 // 每个词在正文里第一次出现的前后文
 func excerpts(s *session, q string, limit int) (out []string) {
 	seen := map[string]bool{}
 	for _, side := range [][2]string{{"你", s.prompts}, {s.agent, s.replies}} {
-		low := lower(side[1])
 		for _, t := range strings.Fields(lower(q)) {
-			i := strings.Index(low, t)
+			i := indexFold(bytesOf(side[1]), t)
 			if i < 0 || len(out) == limit {
 				continue
 			}
@@ -134,29 +124,41 @@ func excerpts(s *session, q string, limit int) (out []string) {
 	return
 }
 
-func preview(db *sql.DB, id, q string, live map[string]pane) (string, error) {
-	s, err := byID(db, id)
+// 恢复时会发生什么，和普通情况不一样时才说
+func status(x *index, s *session, live map[string]running) (string, error) {
+	if r, ok := live[s.id]; ok {
+		return "正在 " + first(r.app, r.tty) + " 里跑，回车切过去", nil
+	}
+	var out []string
+	if s.archived() {
+		out = append(out, "已归档，恢复时先拷回本机")
+	}
+	if !exists(s.cwd) {
+		sp, err := locate(x, s)
+		if err != nil {
+			return "", err
+		}
+		if sp.tree != "" {
+			out = append(out, fmt.Sprintf("目录已删，恢复时从 %s 的 %s 重建工作树", sp.repo, sp.ref))
+		} else {
+			out = append(out, "目录已删，恢复时改在 "+sp.dir+" 打开")
+		}
+	}
+	return strings.Join(out, "；"), nil
+}
+
+func show(x *index, id, q string, live map[string]running) (string, error) {
+	s, err := x.byID(id)
 	if err != nil {
 		return "", err
 	}
 	out := []string{s.title, "", s.agent + "  " + s.id, "目录  " + s.cwd, "分支  " + first(s.branch, "未记录")}
-	if p, ok := live[s.id]; ok {
-		out = append(out, "状态  正在 Rex「"+p.Where+"」里跑，回车跳过去")
-	} else {
-		if s.archived() {
-			out = append(out, "状态  已归档，恢复时先拷回本机")
-		}
-		if !exists(s.cwd) {
-			sp, err := locate(db, s)
-			if err != nil {
-				return "", err
-			}
-			if sp.tree != "" {
-				out = append(out, fmt.Sprintf("状态  目录已删，恢复时从 %s 的 %s 重建工作树", sp.repo, sp.ref))
-			} else {
-				out = append(out, "状态  目录已删，恢复时改在 "+sp.dir+" 打开")
-			}
-		}
+	note, err := status(x, s, live)
+	if err != nil {
+		return "", err
+	}
+	if note != "" {
+		out = append(out, "状态  "+note)
 	}
 	if found := excerpts(s, q, 6); len(found) > 0 {
 		out = append(append(out, "", "— 命中 —"), found...)
@@ -172,4 +174,4 @@ func preview(db *sql.DB, id, q string, live map[string]pane) (string, error) {
 	return strings.Join(out, "\n"), nil
 }
 
-func last(list []string, n int) []string { return list[max(0, len(list)-n):] }
+func last[T any](list []T, n int) []T { return list[max(0, len(list)-n):] }

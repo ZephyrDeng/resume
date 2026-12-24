@@ -1,10 +1,10 @@
 package main
 
 import (
-	"database/sql"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,24 +25,26 @@ func git(repo string, args ...string) (stdout, stderr string, err error) {
 
 var linkedTree = regexp.MustCompile(`(?m)^gitdir: (.*)/\.git/worktrees/`)
 
-// 从目录往上找 .git；linked worktree 的 .git 是文件，指回主仓
-func mainRepo(dir string) string {
+// 从目录往上找 .git，得到检出目录和它的主仓；linked worktree 的 .git 是文件，指回主仓
+func checkout(dir string) (root, repo string) {
 	for d := dir; len(d) > 1; d = filepath.Dir(d) {
 		st, err := os.Stat(d + "/.git")
 		if err != nil {
 			continue
 		}
 		if st.IsDir() {
-			return d
+			return d, d
 		}
 		b, _ := os.ReadFile(d + "/.git")
 		if m := linkedTree.FindSubmatch(b); m != nil {
-			return string(m[1])
+			return d, string(m[1])
 		}
-		return ""
+		return "", ""
 	}
-	return ""
+	return "", ""
 }
+
+func mainRepo(dir string) string { _, repo := checkout(dir); return repo }
 
 // 目录没了时去哪继续；tree 不为空表示要先在那里从 ref 重建工作树
 type spot struct {
@@ -58,7 +60,7 @@ var (
 )
 
 // 能确定分支就按原路径重建工作树，否则退到主仓，再否则退到家目录
-func locate(db *sql.DB, s *session) (spot, error) {
+func locate(x *index, s *session) (spot, error) {
 	tree := ""
 	if m := treePath.FindStringSubmatch(s.cwd); m != nil {
 		if tree = m[1]; exists(tree) {
@@ -91,11 +93,7 @@ func locate(db *sql.DB, s *session) (spot, error) {
 		repo = mainRepo(m[1] + "/" + m[2])
 	}
 	if m := orcaTree.FindStringSubmatch(s.cwd); repo == "" && m != nil {
-		dirs, err := liveDirs(db)
-		if err != nil {
-			return spot{}, err
-		}
-		for _, d := range dirs {
+		for _, d := range slices.Sorted(maps.Keys(x.cwds())) {
 			if r := mainRepo(d); filepath.Base(r) == m[1] {
 				repo = r
 				break
@@ -114,17 +112,17 @@ func locate(db *sql.DB, s *session) (spot, error) {
 
 	// 分支依次用：hook 记下的、会话自己记的、同目录其他会话的、目录名（习惯写成「任务-分支名」）
 	branches = append(branches, s.branch)
-	same, err := db.Query("SELECT branch FROM s WHERE cwd=? ORDER BY t DESC", s.cwd)
-	if err != nil {
-		return spot{}, err
-	}
-	defer same.Close()
-	for same.Next() {
-		var b string
-		if err := same.Scan(&b); err != nil {
-			return spot{}, err
+	var same []hit
+	for _, g := range x.segs {
+		for i := range g.sessions {
+			if !g.dead[i] && text(g.field(i, fCwd)) == s.cwd {
+				same = append(same, hit{slot: slot{g, i}, t: g.time(i)})
+			}
 		}
-		branches = append(branches, b)
+	}
+	slices.SortFunc(same, newer)
+	for _, h := range same {
+		branches = append(branches, text(h.seg.field(h.i, fBranch)))
 	}
 	refs, _, _ := git(repo, "for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes/origin")
 	have := map[string]bool{}
@@ -156,12 +154,16 @@ func locate(db *sql.DB, s *session) (spot, error) {
 }
 
 // 让会话文件和目录就位
-func prepare(db *sql.DB, s *session) error {
+func prepare(x *index, s *session) error {
 	if s.archived() {
 		if !exists(s.file) {
 			return fmt.Errorf("会话在归档盘上，请先接上移动硬盘：%s", s.file)
 		}
-		to := local[s.agent] + strings.TrimPrefix(s.file, archive+"/"+s.agent)
+		root := codexDir() + "/sessions"
+		if s.agent == "pi" {
+			root, _ = piDir()
+		}
+		to := root + strings.TrimPrefix(s.file, archive+"/"+s.agent)
 		if !exists(to) {
 			if err := copyFile(s.file, to); err != nil {
 				return err
@@ -172,7 +174,7 @@ func prepare(db *sql.DB, s *session) error {
 	if exists(s.cwd) {
 		return nil
 	}
-	sp, err := locate(db, s)
+	sp, err := locate(x, s)
 	if err != nil {
 		return err
 	}
@@ -231,62 +233,39 @@ func copyFile(from, to string) error {
 	return os.Rename(tmp.Name(), to)
 }
 
-func command(s *session) []string {
-	switch s.agent {
-	case "claude":
-		if s.yolo {
-			return []string{"claude", "--resume", s.id, "--dangerously-skip-permissions"}
-		}
-		return []string{"claude", "--resume", s.id}
-	case "codex":
-		return []string{"codex", "resume", s.id}
-	case "pi":
-		return []string{"pi", "--session", s.file}
-	case "agy":
-		return []string{"agy", "--conversation", s.id}
+func resumeCommand(s *session) []string {
+	if a := agentOf(s.agent); a != nil {
+		return a.command(s)
 	}
-	return []string{envOr("SHELL", "/bin/sh"), "-l"}
+	return []string{envOr("SHELL", "/bin/sh"), "-l"} // 没有会话的工作树
 }
 
-func hasRex() bool { _, err := exec.LookPath("rex"); return err == nil }
-
-func rex(args ...string) error {
-	c := exec.Command("rex", args...)
-	c.Stderr = os.Stderr
-	return c.Run()
-}
-
-func resume(db *sql.DB, s *session, live map[string]pane, inWindow bool) error {
-	if p, ok := live[s.id]; ok {
-		if err := rex("focus", "-s", p.Block, p.Block); err != nil {
-			return err
+func resume(x *index, s *session, live map[string]running, inWindow bool) error {
+	if r, ok := live[s.id]; ok {
+		where, err := focus(r)
+		if err == nil {
+			fmt.Printf("正在跑，已切到 %s\n", where)
 		}
-		fmt.Printf("正在跑：Rex「%s」，已聚焦到它的 pane\n", p.Where)
-		return nil
-	}
-	if inWindow && !hasRex() {
-		return fmt.Errorf("开新窗口需要 Rex（https://www.superlogical.com/rex/docs）。没有的话，在终端运行 resume %s，回车恢复", s.id)
-	}
-	if err := prepare(db, s); err != nil {
 		return err
 	}
-	if inWindow {
-		label := cut(s.title, 24)
-		args := []string{"new"}
-		if b := os.Getenv("REX_BLOCK"); b != "" {
-			args = []string{"window", "new", "-s", b, "--focus=false"}
-		}
-		if err := rex(append(append(args, "-c", s.cwd, "--keep-open", label, "--"), command(s)...)...); err != nil {
-			return err
-		}
-		fmt.Printf("已在 Rex 新窗口恢复：%s（%s）\n", label, s.cwd)
-		return nil
+	if inWindow && !canOpen() {
+		return fmt.Errorf("这个终端不能由程序开新窗口。请在终端里运行 resume %s，回车恢复", s.id)
 	}
-	// 用 exec 替换自己，Rex 才能认出前台程序是 agent
+	if err := prepare(x, s); err != nil {
+		return err
+	}
+	argv := resumeCommand(s)
+	if inWindow {
+		where, err := openWindow(s.cwd, cut(s.title, 24), argv)
+		if err == nil {
+			fmt.Printf("已在 %s 恢复：%s（%s）\n", where, cut(s.title, 24), s.cwd)
+		}
+		return err
+	}
+	// 用 exec 替换自己，终端才能认出前台程序是 agent
 	if err := os.Chdir(s.cwd); err != nil {
 		return err
 	}
 	os.Setenv("PWD", s.cwd)
-	os.Unsetenv(liveEnv)
-	return syscall.Exec("/usr/bin/env", append([]string{"env"}, command(s)...), os.Environ())
+	return syscall.Exec("/usr/bin/env", append([]string{"env"}, argv...), os.Environ())
 }
