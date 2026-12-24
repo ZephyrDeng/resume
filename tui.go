@@ -116,7 +116,15 @@ func (u *ui) run(x *index) (err error) {
 	go func() {
 		failed := func(err error) { u.post <- func() { u.progress = "更新索引失败：" + oneLine(err.Error()) } }
 		trees := findTrees(x)
-		u.post <- func() { u.adopt(u.raw, trees); u.search() }
+		u.post <- func() {
+			before := u.x
+			u.adopt(u.raw, trees)
+			// The initial list already used this index. Only idle worktrees
+			// or grouping can change its membership.
+			if before != u.x || u.view != 0 || u.in != nil {
+				u.search()
+			}
+		}
 		if err := trees.note(); err != nil {
 			failed(err)
 		}

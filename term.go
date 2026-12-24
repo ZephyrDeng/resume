@@ -307,7 +307,7 @@ func (r *cells) put(style, s string, max int) {
 	}
 	r.WriteByte('m')
 	for _, c := range s[:cut] {
-		if !(unicode.Is(unicode.Bidi_Control, c)) && c >= 0x20 && c != 0x7f && (c < 0x80 || c >= 0xa0) {
+		if c >= 0x20 && c < 0x7f || c >= 0xa0 && !unicode.Is(unicode.Bidi_Control, c) {
 			r.WriteRune(c)
 		}
 	}

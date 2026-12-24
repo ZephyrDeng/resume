@@ -162,7 +162,7 @@ func readAttachments(ctx context.Context, u unit, emit emitAttachment) error {
 			return ctx.Err()
 		}
 		b := scan.Bytes()
-		if !bytes.Contains(b, []byte("image")) && !bytes.Contains(b, []byte("attachments")) && !bytes.Contains(b, []byte("session")) {
+		if !bytes.Contains(b, []byte("image")) && !bytes.Contains(b, []byte("attachments")) && !((u.agent == "pi" || u.agent == "codex" || u.agent == "copilot") && bytes.Contains(b, []byte("session"))) {
 			continue
 		}
 		var row object
