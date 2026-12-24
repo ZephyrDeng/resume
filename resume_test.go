@@ -770,3 +770,35 @@ func TestPickerAgentIcons(t *testing.T) {
 		t.Fatal("ASCII mode sent graphics commands")
 	}
 }
+
+func TestConcurrentNotesInitialization(t *testing.T) {
+	emptyHome(t)
+	start := make(chan struct{})
+	var group sync.WaitGroup
+	const writers = 12
+	for i := range writers {
+		group.Go(func() {
+			<-start
+			db, err := openNotes()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer db.Close()
+			if _, err = db.Exec(putNote, fmt.Sprint(i), "/repo", "/repo", "main", "sha", i); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	close(start)
+	group.Wait()
+	db, err := openNotes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var count int
+	if err := db.QueryRow("SELECT count(*) FROM n").Scan(&count); err != nil || count != writers {
+		t.Fatalf("got %d notes, want %d: %v", count, writers, err)
+	}
+}

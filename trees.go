@@ -17,14 +17,21 @@ import (
 // 工作树删掉后要靠分支重建，pi 和 agy 又不记分支，所以另存一份。它无法从别处重建，不放在 .cache 里
 func openNotes() (*sql.DB, error) {
 	file := home + "/.local/share/resume/notes.db"
-	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+	// 首次切换 WAL 时，多个连接同时升级读锁会直接返回 SQLITE_BUSY。
+	unlock, err := waitFileLock(file + ".lock")
+	if err != nil {
 		return nil, err
 	}
+	defer unlock()
 	db, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: file, RawQuery: "_pragma=busy_timeout(30000)&_pragma=journal_mode(WAL)&_txlock=immediate"}).String())
-	if err == nil {
-		_, err = db.Exec("CREATE TABLE IF NOT EXISTS n(id TEXT PRIMARY KEY, cwd TEXT, repo TEXT, branch TEXT, sha TEXT, t INTEGER)")
+	if err != nil {
+		return nil, err
 	}
-	return db, err
+	if _, err = db.Exec("CREATE TABLE IF NOT EXISTS n(id TEXT PRIMARY KEY, cwd TEXT, repo TEXT, branch TEXT, sha TEXT, t INTEGER)"); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return db, nil
 }
 
 const putNote = "INSERT OR REPLACE INTO n VALUES(?,?,?,?,?,?)"

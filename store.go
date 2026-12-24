@@ -396,12 +396,11 @@ func mapFile(name string) ([]byte, error) {
 	return syscall.Mmap(int(f.Fd()), 0, int(st.Size()), syscall.PROT_READ, syscall.MAP_SHARED)
 }
 
-// 只有一个进程能更新索引，其余的等它。写不了缓存目录（比如在沙箱里）时返回错误
-func lockIndex() (unlock func(), err error) {
-	if err := os.MkdirAll(cacheDir(), 0o700); err != nil { // 索引含对话正文
+func waitFileLock(path string) (unlock func(), err error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(cacheDir()+"lock", os.O_CREATE|os.O_RDWR, 0o600)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err
 	}
@@ -410,7 +409,11 @@ func lockIndex() (unlock func(), err error) {
 			break
 		}
 	}
-	return func() { f.Close() }, err
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	return func() { f.Close() }, nil
 }
 
 // 索引里的一个会话

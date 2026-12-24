@@ -316,7 +316,7 @@ func (x *index) refresh(step func(x *index, done, total int)) (*index, error) {
 	if len(todo)+len(gone) == 0 && !archived {
 		return x, nil
 	}
-	unlock, err := lockIndex()
+	unlock, err := waitFileLock(cacheDir() + "lock")
 	if err != nil {
 		if len(x.segs) == 0 {
 			return x, fmt.Errorf("写不了索引：%w。在沙箱里运行时，要允许写 ~/.cache/resume 和 ~/.local/share/resume", err)
