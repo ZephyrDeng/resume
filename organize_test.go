@@ -418,3 +418,46 @@ func TestRenameOnlyAndSkips(t *testing.T) {
 		t.Fatal("non-atomic destroy")
 	}
 }
+
+func TestRenameChangesBeforeWrite(t *testing.T) {
+	s := rexSession{ID: "session:" + idA, Label: "shell", Revision: 1, repo: project{"repo", "demo"}, Windows: []rexWindow{{ID: "window:" + idB, Label: "shell", hint: hint{name: "task"}}}}
+	o := organizer{state: map[string]string{}, known: map[string]rexSession{}}
+	o.rex = func(v any, args ...string) error {
+		if args[3] != readViews {
+			t.Fatal("write on stale layout")
+		}
+		fresh := s
+		fresh.Revision++
+		b, _ := json.Marshal([]rexSession{fresh})
+		return json.Unmarshal(b, v)
+	}
+	if err := o.apply(o.plan([]rexSession{s})); !errors.Is(err, errRevision) || o.log.renamed != 0 {
+		t.Fatal(err)
+	}
+}
+
+func TestRenameOnlyIsolatedTransferAndCleanup(t *testing.T) {
+	a := rexSession{ID: "session:" + idA, Label: "demo", Revision: 1, repo: project{"repo", "demo"}, Windows: []rexWindow{{ID: "window:" + idA, Label: "Pinned"}}}
+	b := rexSession{ID: "session:" + idB, Label: "shell", Revision: 1, repo: a.repo, Windows: []rexWindow{{ID: "window:" + idB, Label: "Manual"}}}
+	o := organizer{state: map[string]string{}, known: map[string]rexSession{}, noMove: true, noCleanup: true}
+	o.rex = func(v any, args ...string) error {
+		switch args[3] {
+		case readViews:
+			raw, _ := json.Marshal([]rexSession{b})
+			return json.Unmarshal(raw, v)
+		case writeProject:
+			var input struct{ Ops []operation }
+			err := json.Unmarshal([]byte(args[len(args)-1]), &input)
+			if err != nil || len(input.Ops) != 1 || input.Ops[0].Dest != "" || input.Ops[0].Label != "demo" {
+				t.Fatal(input, err)
+			}
+			b.Label = "demo"
+			return json.Unmarshal([]byte(`{"done":1}`), v)
+		}
+		t.Fatal("unexpected cleanup")
+		return nil
+	}
+	if err := o.apply(o.plan([]rexSession{a, b})); err != nil || o.log.renamed != 1 || o.log.moved != 0 || o.log.cleaned != 0 {
+		t.Fatal(err, o.log)
+	}
+}
