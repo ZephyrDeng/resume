@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-
 	"slices"
 	"strings"
 )
@@ -275,7 +274,16 @@ func (o *organizer) apply(plan []change) error {
 			Failed   string
 			Conflict bool
 		}
-		if e := o.do(writeProject, map[string]any{"ops": ops, "revisions": rev, "guards": guards, "windows": windows}, &result); e != nil {
+		projectGuards := map[string][]blockGuard{}
+		projectWindows := map[string][]string{}
+		for _, op := range ops {
+			if op.Dest != "" {
+				projectGuards[op.SID] = guards[op.SID]
+				projectGuards[op.Dest] = guards[op.Dest]
+				projectWindows[op.WID] = windows[op.WID]
+			}
+		}
+		if e := o.do(writeProject, map[string]any{"ops": ops, "revisions": rev, "guards": projectGuards, "windows": projectWindows}, &result); e != nil {
 			return e
 		}
 		if result.Done < 0 || result.Done > len(ops) {

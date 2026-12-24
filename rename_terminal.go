@@ -140,7 +140,7 @@ func (o *organizer) tabs(app string) (map[string]tabTarget, error) {
 	out := map[string]tabTarget{}
 	ps := byPid(system.all())
 	for _, p := range panes {
-		if !validLabel(strings.TrimPrefix(p.ID, "-")) || p.Pane == "" {
+		if !validLabel(p.ID) || !validLabel(p.Pane) {
 			return nil, errors.New("missing stable id")
 		}
 		t := out[p.ID]
@@ -217,6 +217,9 @@ func (o *organizer) tabRound(app string, allowTmux bool) (err error) {
 			switch {
 			case t.skip != "":
 				o.log.skip(id, t.skip)
+				continue
+			case !validLabel(t.want):
+				o.log.skip(id, "invalid target label")
 				continue
 			case !t.automatic && o.state[k] != digest(t.title):
 				o.log.skip(id, "manual title")

@@ -45,6 +45,7 @@ iterm2.run_until_complete(main)`
 const terminalScript = `on run argv
 if application "Terminal" is not running then error "Terminal not running"
 set buf to ""
+set delim to ASCII character 9
 tell application "Terminal"
  repeat with w in windows
   repeat with t in tabs of w
@@ -57,7 +58,7 @@ tell application "Terminal"
     set custom title of t to item 3 of argv
     return
    end if
-   set buf to buf & uid & tab & device & tab & prev & tab & "." & linefeed
+   set buf to buf & uid & delim & device & delim & prev & delim & "." & linefeed
   end repeat
  end repeat
 end tell
@@ -68,6 +69,7 @@ end run`
 const ghostScript = `on run argv
 if application "Ghostty" is not running then error "Ghostty not running"
 set buf to ""
+set delim to ASCII character 9
 tell application "Ghostty"
  repeat with t in terminals
   set uid to id of t as text
@@ -78,7 +80,7 @@ tell application "Ghostty"
    set name override of t to item 3 of argv
    return
   end if
-  set buf to buf & uid & tab & (tty of t) & tab & prev & tab & "." & linefeed
+  set buf to buf & uid & delim & (tty of t) & delim & prev & delim & "." & linefeed
  end repeat
 end tell
 if item 1 of argv is not "" then error "missing terminal"
