@@ -343,7 +343,10 @@ func (x *index) relevantWith(q string, ok [][]bool, limit int, hints *[]spelling
 		}
 	}
 	parts := make([][][]float32, min(4, len(words))) // 词分成几份同时算，最后加起来
-	alternatives := make([][]spelling, len(parts))
+	var alternatives [][]spelling
+	if hints != nil {
+		alternatives = make([][]spelling, len(parts))
+	}
 	parallel(len(parts), func(part int) {
 		scores, weights := make([][]float32, len(x.segs)), make([][]uint16, len(x.segs))
 		for i, s := range x.segs {
@@ -592,9 +595,16 @@ func distance(a string, b []byte, limit int, prefix bool) int {
 
 // 合并两路。多个词：标题路径全中的在前，其余按相关度；单个词没有相关度可比，按最近活动
 func (x *index) search(q query, limit int) []*session {
+	return x.searchMode(q, limit, true)
+}
+func (x *index) searchMode(q query, limit int, explain bool) []*session {
 	ok, terms := x.allowed(q), strings.Fields(lower(q.text))
 	var merged []hit
 	var near []spelling
+	var hints *[]spelling
+	if explain {
+		hints = &near
+	}
 	if len(terms) == 0 {
 		merged = recent(x, ok, limit+limit/4)
 	} else {
@@ -614,11 +624,11 @@ func (x *index) search(q query, limit int) []*session {
 				ids[text(h.seg.field(h.i, fID))] = true
 			}
 			if len(ids) < limit {
-				b = x.relevantWith(q.text, ok, limit, &near)
+				b = x.relevantWith(q.text, ok, limit, hints)
 			}
 		} else {
 			both := make(chan struct{})
-			go func() { b = x.relevantWith(q.text, ok, limit, &near); close(both) }()
+			go func() { b = x.relevantWith(q.text, ok, limit, hints); close(both) }()
 			a = x.exact(terms, ok, limit)
 			<-both
 		}

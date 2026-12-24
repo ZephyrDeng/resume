@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 )
 
@@ -126,6 +127,17 @@ func walk(agent, root string, from, to int) (out []unit) {
 	for depth := 1; depth <= to && len(dirs) > 0; depth++ {
 		lists := make([][]entry, len(dirs))
 		parallel(len(dirs), func(i int) { lists[i] = readDir(dirs[i]) })
+		// The final depth holds most session files. Reserve once to avoid
+		// repeatedly copying the entire result when refreshing large homes.
+		if depth == to {
+			n := 0
+			for _, list := range lists {
+				n += len(list)
+			}
+			if n > 128 {
+				out = slices.Grow(out, n)
+			}
+		}
 		var next []string
 		for i, list := range lists {
 			for _, e := range list {

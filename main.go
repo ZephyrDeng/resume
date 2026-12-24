@@ -127,7 +127,7 @@ func cli(args []string) error {
 		go func() { noted <- c.note() }()
 		r.x = x.withIdle(c)
 		if cmd == "" || cmd == "--json" {
-			r.found = r.x.search(parseQuery(q, time.Now()), jevCandidates)
+			r.found = r.x.searchMode(parseQuery(q, time.Now()), jevCandidates, false)
 		}
 		r.err = <-noted
 		return
