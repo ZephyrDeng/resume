@@ -19,7 +19,7 @@ import (
 
 // Only formats with an explicit media discriminator and a session binding.
 // No scraping arbitrary transcript text, Markdown links or terminal output.
-var imageReaders = map[string]bool{"claude": true, "pi": true, "codex": true, "copilot": true, "grok": true, "kimi": true, "vibe": true, "cursor": true, "crush": true, "opencode": true, "hermes": true, "copilot-vscode": true}
+var imageReaders = map[string]bool{"fx": true, "agy": true, "claude": true, "pi": true, "codex": true, "copilot": true, "grok": true, "kimi": true, "vibe": true, "cursor": true, "crush": true, "opencode": true, "hermes": true, "copilot-vscode": true}
 
 type emitAttachment func(attachment, string)
 type object = map[string]any
@@ -81,6 +81,10 @@ func readAttachments(ctx context.Context, u unit, emit emitAttachment) error {
 	file := u.file
 	sid, cwd := "", ""
 	switch u.agent {
+	case "agy":
+		return agyPictures(ctx, u.file, emit)
+	case "fx":
+		sid = filepath.Base(filepath.Dir(file))
 	case "crush", "cursor", "opencode", "hermes":
 		return dbPictures(ctx, u, emit)
 	case "copilot-vscode":
@@ -150,6 +154,25 @@ func readAttachments(ctx context.Context, u unit, emit emitAttachment) error {
 		msg := child(row, "message")
 		r := attachment{File: file, Session: sid, Position: line, Source: "user", Message: first(get(row, "uuid"), get(row, "id"), get(msg, "id"), fmt.Sprintf("line:%d", line))}
 		switch u.agent {
+		case "fx":
+			user := child(child(child(row, "payload"), "turn"), "user")
+			if user == nil {
+				user = child(child(row, "event"), "user")
+			}
+			for _, item := range array(user["images"]) {
+				m, _ := item.(object)
+				snap := get(m, "snapshot_path")
+				a := r
+				a.Kind = "reference"
+				a.MIME = get(m, "media_type")
+				if filepath.Dir(snap) == "images" && strings.HasSuffix(snap, ".bin") && filepath.Clean(snap) == snap {
+					a.Kind = "path"
+					a.Path = filepath.Join(filepath.Dir(file), snap)
+					emit(a, get(m, "snapshot_sha256"))
+				} else {
+					emit(a, "")
+				}
+			}
 		case "claude":
 			if typ != "user" || get(row, "sessionId") != sid || row["isSidechain"] == true || row["isMeta"] == true {
 				continue
@@ -270,6 +293,9 @@ func dbPictures(ctx context.Context, u unit, emit emitAttachment) error {
 			return err
 		}
 		var raw any
+		if u.agent == "hermes" {
+			data = bytes.TrimPrefix(data, []byte("\x00json:"))
+		}
 		if json.Unmarshal(data, &raw) != nil {
 			continue
 		}
@@ -340,4 +366,33 @@ func vscodePictures(file string, emit emitAttachment) error {
 		}
 	}
 	return nil
+}
+
+func agyPictures(ctx context.Context, file string, emit emitAttachment) error {
+	sid := agyID(file)
+	path := agyDir() + "/conversations/" + sid + ".db"
+	if !exists(path) {
+		return nil
+	}
+	db, err := openDB(path)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	rows, err := db.QueryContext(ctx, "SELECT idx, step_payload FROM steps WHERE step_type=14 AND status IN (0,3) AND length(step_payload)<16777216")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var idx int
+		var data []byte
+		if err = rows.Scan(&idx, &data); err != nil {
+			return err
+		}
+		for picture := range protoValues(protoField(data, 19), 5) {
+			emit(attachment{File: path, Session: sid, Message: fmt.Sprintf("step:%d", idx), Position: idx, Source: "user", Kind: "inline", MIME: string(protoField(picture, 2))}, string(protoField(picture, 1)))
+		}
+	}
+	return rows.Err()
 }

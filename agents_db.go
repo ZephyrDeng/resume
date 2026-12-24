@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"iter"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -172,6 +173,9 @@ func parseCursor(file string) (*parsed, error) {
 		if b := []byte(r.str("data")); len(b) == 0 || b[0] != '{' || !decode(b, &m) {
 			continue
 		}
+		if m.Role == "assistant" {
+			s.parts(m.Content, "cursor")
+		}
 		if m.Role == "user" || m.Role == "assistant" {
 			text := textOf(m.Content)
 			queried = queried || m.Role == "user" && strings.Contains(text, "<user_query>")
@@ -261,10 +265,16 @@ func parseCrush(file string) (*parsed, error) {
 	for _, m := range msgs {
 		var parts []struct {
 			Type string
-			Data struct{ Text string }
+			Data struct {
+				Text, Name string
+				Input      json.RawMessage
+			}
 		}
 		decode([]byte(m.str("parts")), &parts)
 		for _, p := range parts {
+			if p.Type == "tool_call" && m.str("role") == "assistant" {
+				s.call(p.Data.Name, p.Data.Input)
+			}
 			if p.Type == "text" {
 				s.say(m.str("role"), p.Data.Text, millis(m.num("at")))
 			}
@@ -594,6 +604,9 @@ func parseHermes(file string) (*parsed, error) {
 			s.parts([]byte(m.str("tool_calls")), "openai")
 		}
 		text := strings.TrimSpace(m.str("content"))
+		if v, ok := strings.CutPrefix(text, "\x00json:"); ok {
+			text = textOf([]byte(v))
+		}
 		if strings.HasPrefix(text, "[OUT-OF-BAND USER MESSAGE") { // agent 干活时插的话
 			_, text, _ = strings.Cut(text, "]\n")
 			text = strings.TrimSuffix(strings.TrimSpace(text), "[/OUT-OF-BAND USER MESSAGE]")
@@ -656,42 +669,49 @@ func parseAgyDB(file string) (*parsed, error) {
 
 // 沿着字段号一层层往里取；变长整数取到的是它的原始字节
 func protoField(b []byte, path ...uint64) []byte {
-	for len(b) > 0 {
-		key, n := binary.Uvarint(b)
-		if n <= 0 {
-			return nil
+	for value := range protoValues(b, path[0]) {
+		if len(path) == 1 {
+			return value
 		}
-		b = b[n:]
-		var value []byte
-		switch key & 7 {
-		case 0:
-			_, n = binary.Uvarint(b)
-			if n <= 0 {
-				return nil
-			}
-			value, b = b[:n], b[n:]
-		case 1, 5:
-			n = map[uint64]int{1: 8, 5: 4}[key&7]
-			if len(b) < n {
-				return nil
-			}
-			b = b[n:]
-			continue
-		case 2:
-			size, n := binary.Uvarint(b)
-			if n <= 0 || size > uint64(len(b)-n) {
-				return nil
-			}
-			value, b = b[n:n+int(size)], b[n+int(size):]
-		default:
-			return nil
-		}
-		if key>>3 == path[0] {
-			if len(path) == 1 {
-				return value
-			}
-			return protoField(value, path[1:]...)
-		}
+		return protoField(value, path[1:]...)
 	}
 	return nil
+}
+func protoValues(b []byte, field uint64) iter.Seq[[]byte] {
+	return func(yield func([]byte) bool) {
+		for len(b) > 0 {
+			key, n := binary.Uvarint(b)
+			if n <= 0 {
+				return
+			}
+			b = b[n:]
+			var value []byte
+			switch key & 7 {
+			case 0:
+				_, n = binary.Uvarint(b)
+				if n <= 0 {
+					return
+				}
+				value, b = b[:n], b[n:]
+			case 1, 5:
+				n = map[uint64]int{1: 8, 5: 4}[key&7]
+				if len(b) < n {
+					return
+				}
+				b = b[n:]
+				continue
+			case 2:
+				size, n := binary.Uvarint(b)
+				if n <= 0 || size > uint64(len(b)-n) {
+					return
+				}
+				value, b = b[n:n+int(size)], b[n+int(size):]
+			default:
+				return
+			}
+			if key>>3 == field && !yield(value) {
+				return
+			}
+		}
+	}
 }

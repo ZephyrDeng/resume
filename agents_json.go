@@ -464,7 +464,21 @@ func parseFx(file string) (*parsed, error) {
 	s := &parsed{id: first(info.ID, filepath.Base(dir)), title: first(strings.TrimSpace(info.Title), old.Title), cwd: first(info.Root, info.Origin), hidden: info.Child, t: info.Updated}
 	err := eachLine(file, func(line []byte) {
 		var d struct {
-			At    int64 `json:"timestamp_ms"`
+			At      int64 `json:"timestamp_ms"`
+			Payload struct {
+				Turn struct {
+					User      struct{ Text string }
+					Assistant string
+					Execution struct {
+						Steps []struct {
+							Calls []struct {
+								Name string
+								Args json.RawMessage `json:"arguments_json"`
+							} `json:"tool_calls"`
+						} `json:"tool_steps"`
+					}
+				}
+			}
 			Event struct {
 				User, Steering, Assistant struct{ Text string }
 				Interrupted               struct {
@@ -473,8 +487,14 @@ func parseFx(file string) (*parsed, error) {
 			}
 		}
 		if decode(line, &d) {
-			s.say("user", first(d.Event.User.Text, d.Event.Steering.Text), d.At)
-			s.say("assistant", first(d.Event.Assistant.Text, d.Event.Interrupted.Text), d.At)
+			turn := d.Payload.Turn
+			for _, step := range turn.Execution.Steps {
+				for _, call := range step.Calls {
+					s.call(call.Name, call.Args)
+				}
+			}
+			s.say("user", first(d.Event.User.Text, d.Event.Steering.Text, turn.User.Text), d.At)
+			s.say("assistant", first(d.Event.Assistant.Text, d.Event.Interrupted.Text, turn.Assistant), d.At)
 		}
 	})
 	return s, errors.Join(err, s.untimed(file))

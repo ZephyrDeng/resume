@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"maps"
 	"slices"
@@ -54,9 +55,10 @@ func (p *parsed) call(name string, raw json.RawMessage) {
 }
 
 type toolPart struct {
-	Type, Name, Tool string
-	Arguments, Input json.RawMessage
-	Function         *struct {
+	Type, Name, Tool, ToolName string
+	Args                       json.RawMessage
+	Arguments, Input           json.RawMessage
+	Function                   *struct {
 		Name      string
 		Arguments json.RawMessage
 	}
@@ -64,6 +66,9 @@ type toolPart struct {
 }
 
 func (p *parsed) parts(raw []byte, kind string) {
+	if kind == "claude" && !bytes.Contains(raw, []byte("tool_use")) || kind == "pi" && !bytes.Contains(raw, []byte("toolCall")) {
+		return
+	}
 	if len(raw) > 512<<10 || len(raw) == 0 || raw[0] != '[' {
 		return
 	}
@@ -73,6 +78,10 @@ func (p *parsed) parts(raw []byte, kind string) {
 	}
 	for _, part := range parts {
 		switch kind {
+		case "cursor":
+			if part.Type == "tool-call" {
+				p.call(part.ToolName, part.Args)
+			}
 		case "claude":
 			if part.Type == "tool_use" {
 				p.call(part.Name, part.Input)

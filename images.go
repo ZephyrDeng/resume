@@ -174,6 +174,12 @@ func (s *imageSearch) sort() {
 }
 
 func (s *imageSearch) scan(u unit) error {
+	if u.agent == "agy" {
+		db := agyDir() + "/conversations/" + agyID(u.file) + ".db"
+		if current, ok := unitOf("agy", db, db+"-wal"); ok {
+			u.stamp = current.stamp
+		}
+	}
 	if !imageReaders[u.agent] {
 		return nil
 	}
@@ -220,7 +226,12 @@ func (s *imageSearch) scan(u unit) error {
 				}
 			case r.Path != "" && !strings.Contains(r.Path, "://") && len(r.Path) < 4096:
 				r.Kind = "path"
-				if filepath.IsAbs(r.Path) && isPicturePath(r.Path) {
+				if u.agent == "fx" && strings.HasSuffix(r.Path, ".bin") {
+					b, err = readImageFile(r.Path)
+					if data == "" || fmt.Sprintf("%x", sha256.Sum256(b)) != data {
+						b = nil
+					}
+				} else if filepath.IsAbs(r.Path) && isPicturePath(r.Path) {
 					b, err = readImageFile(r.Path)
 				}
 			default:
