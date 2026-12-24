@@ -74,3 +74,23 @@ func TestFuzzyFromIndex(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestDenseLiteralPage(t *testing.T) {
+	b := newBuilder(&bytes.Buffer{})
+	for i := range 50 {
+		s := &session{id: id(i), title: "Login", t: int64(i), prompts: "login"}
+		b.add(s, 1, false, []chunk{{true, s.prompts}})
+	}
+	x, _ := fakeIndex(finished(b))
+	q := query{text: "login"}
+	full := x.search(q, 100)
+	small := x.search(q, 10)
+	if len(small) != 10 {
+		t.Fatal(len(small))
+	}
+	for i, s := range small {
+		if full[i].id != s.id {
+			t.Fatal(i, s.id, full[i].id)
+		}
+	}
+}

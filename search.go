@@ -599,10 +599,29 @@ func (x *index) search(q query, limit int) []*session {
 		merged = recent(x, ok, limit+limit/4)
 	} else {
 		var a, b []hit
-		both := make(chan struct{})
-		go func() { b = x.relevantWith(q.text, ok, limit, &near); close(both) }()
-		a = x.exact(terms, ok, limit)
-		<-both
+		// All literal hits precede BM25 for a one-word query. For a
+		// common term try to fill the page before allocating passage scores.
+		// Archives and duplicate IDs still need the full merge.
+		dense := false
+		if len(terms) == 1 && len(q.rules) == 0 && archive == "" {
+			_, few, _ := x.lists(terms[0], false)
+			dense = few >= max(3, limit)
+		}
+		if dense {
+			a = x.exact(terms, ok, limit)
+			ids := make(map[string]bool, len(a))
+			for _, h := range a {
+				ids[text(h.seg.field(h.i, fID))] = true
+			}
+			if len(ids) < limit {
+				b = x.relevantWith(q.text, ok, limit, &near)
+			}
+		} else {
+			both := make(chan struct{})
+			go func() { b = x.relevantWith(q.text, ok, limit, &near); close(both) }()
+			a = x.exact(terms, ok, limit)
+			<-both
+		}
 		top := len(a)
 		if len(terms) > 1 {
 			for top = 0; top < len(a) && a[top].tier == 0; {
