@@ -24,6 +24,7 @@ type rexWindow struct {
 	Focus  string `json:"focused_block_id"`
 	Layers []struct{ Blocks []rexBlock }
 	hint
+	repo     project
 	answered bool
 }
 type rexSession struct {
@@ -320,6 +321,9 @@ func (o *organizer) evidence(ids []string, projects map[string]project) ([]rexSe
 		}
 		p.repo = projects[cwd]
 		_, live := procs[p.Foreground.PID]
+		if live && p.OK && p.repo.name != "" && p.BID == p.win.Focus {
+			p.win.repo = p.repo
+		}
 		if !live || !p.OK || p.repo.key == "" || s.repo.key != "" && s.repo != p.repo {
 			s.repo = project{key: "invalid"}
 		} else {
@@ -340,7 +344,7 @@ func (o *organizer) evidence(ids []string, projects map[string]project) ([]rexSe
 	})
 	rexParallel(len(candidates), func(i int) error {
 		p := candidates[i]
-		if s := byID[p.SID]; o.eligible(*s) {
+		if p.win.repo.name != "" {
 			p.win.hint = o.title(p, procs[p.Foreground.PID], titles)
 		}
 		return nil
@@ -413,44 +417,60 @@ func (o *organizer) plan(sessions []rexSession) []change {
 	for i, s := range sessions {
 		c := &out[i]
 		*c = change{rexSession: s, name: s.Label, windows: slices.Clone(s.Windows)}
+		hasProject := s.repo.name != ""
+		for _, w := range s.Windows {
+			hasProject = hasProject || w.repo.name != ""
+		}
 		switch {
 		case len(s.Windows) == 0:
 			c.reason = "空会话"
 			continue
-		case s.repo.name == "":
+		case !hasProject:
 			c.reason = "项目未知、已排除或涉及多个项目"
 			continue
-		case !o.eligible(s):
+		case s.repo.name != "" && !o.eligible(s):
 			c.reason = "手动设置的会话名"
 			continue
 		}
-		conflict := false
-		for _, w := range s.Windows {
+		conflict := func(w rexWindow, repo project) bool {
 			for _, term := range o.Conflict {
 				t := strings.ToLower(term)
 				topic := w.name
 				if o.state[w.ID] == "" || o.state[w.ID] == "manual" {
 					topic = w.Label + " " + topic
 				}
-				if t != "" && !strings.Contains(strings.ToLower(s.repo.name), t) && containsTopic(strings.ToLower(topic), t) {
-					conflict = true
+				if t != "" && !strings.Contains(strings.ToLower(repo.name), t) && containsTopic(strings.ToLower(topic), t) {
+					return true
 				}
 			}
+			return false
 		}
-		if conflict {
-			c.reason = "项目名称冲突"
-			continue
+		if s.repo.name != "" {
+			blocked := false
+			for _, w := range s.Windows {
+				blocked = blocked || conflict(w, s.repo)
+			}
+			if blocked {
+				c.reason = "项目名称冲突"
+				continue
+			}
+			c.name, c.reason = s.repo.name, s.repo.name
+			groups[s.repo.key] = append(groups[s.repo.key], c)
+		} else {
+			c.reason = "项目未知、已排除或涉及多个项目"
 		}
 		c.eligible = true
-		c.name, c.reason = s.repo.name, s.repo.name
 		for j, w := range s.Windows {
+			if s.repo.name == "" && (w.repo.name == "" || w.origin == "fallback" || conflict(w, w.repo)) {
+				c.windows[j].request = ""
+				continue
+			}
 			if w.request != "" && o.state["model:"+w.ID] == digest(w.ID+w.request) {
 				c.windows[j].origin = "keep"
 			} else if w.name != "" && (o.state[w.ID] == "" || w.origin != "fallback") {
 				c.windows[j].Label = w.name
 			}
 		}
-		groups[s.repo.key] = append(groups[s.repo.key], c)
 	}
 	for _, group := range groups {
 		target := group[0]
@@ -460,13 +480,12 @@ func (o *organizer) plan(sessions []rexSession) []change {
 			}
 		}
 		for _, c := range group {
-			if c != target && !c.busy && !o.noMove {
-				c.dest = target.ID
-			} else if c.busy {
-				c.reason = "会话正在工作或等待输入"
-				c.eligible = false
-				c.windows = slices.Clone(c.Windows)
-				c.name = c.Label
+			if c != target && !o.noMove {
+				if c.busy {
+					c.reason = "会话正在工作或等待输入"
+				} else {
+					c.dest = target.ID
+				}
 			}
 		}
 	}
