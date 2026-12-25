@@ -305,6 +305,7 @@ If you move old sessions elsewhere, set `RESUME_ARCHIVE` to a directory with `co
 
 ```bash
 go test ./...   # uses a temporary HOME and fake agents
+./release.sh v1.2.3 notes.md   # maintainers: test, build and publish from this machine
 ```
 
 MIT. Agent databases are read with [modernc.org/sqlite](https://gitlab.com/cznic/sqlite). The locations and formats of the newer agents were learned from [fast-resume](https://github.com/angristan/fast-resume) (MIT). Independent project, not affiliated with the agents or services named here.

@@ -304,6 +304,7 @@ go run ./bench -dir /tmp/bench -fr "$(which fr)"
 
 ```bash
 go test ./...   # 用临时 HOME 和假的 agent
+./release.sh v1.2.3 说明.md   # 维护者：在本机测试、构建并发布
 ```
 
 MIT 许可。读取各家的数据库用 [modernc.org/sqlite](https://gitlab.com/cznic/sqlite)。后加的几种 agent 的存放位置和格式参考了 [fast-resume](https://github.com/angristan/fast-resume)（MIT）。独立项目，与文中提到的 agent 和服务没有隶属关系。
