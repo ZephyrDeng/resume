@@ -5,7 +5,7 @@ description: 用 resume CLI 找回本机过去的 Claude Code / Codex / pi / Ant
 
 # resume-session
 
-先确认 `command -v resume` 有输出；没有就把安装命令给用户，并提醒 `~/.local/bin` 要在 `PATH` 里：
+先确认 `command -v resume` 有输出。没有就说明要装到 `~/.local/bin/resume`，用户同意后运行下面的命令；用户已经要求安装时直接运行：
 
 ```bash
 (
@@ -24,6 +24,8 @@ description: 用 resume CLI 找回本机过去的 Claude Code / Codex / pi / Ant
   "$HOME/.local/bin/resume" --version
 )
 ```
+
+最后一行打印版本号才算装好。`command -v resume` 仍然没有输出时，提醒用户把 `~/.local/bin` 加进 `PATH`。更新程序和安装这个 skill 见文末「安装与更新」。
 
 搜索和恢复时带 `--json`、`--show` 或 `-o`。只写 `resume 关键词` 在终端里会打开等人按键的选择器，你会卡住。
 
@@ -98,6 +100,20 @@ resume -o <id> [<id>…]           # 在新的终端窗口恢复；已经在跑�
 - 用户授权全量整理且预览符合范围时运行 `resume --rename apply`。报告读回结果和跳过项，发生迁移时说明已运行进程的 `REX_SESSION` 保留旧值。出错后重新预览核对已完成项。
 - 创建时用 `resume --rename new -c "$PWD" --window "任务名" -- codex`，按用户要求替换或省略启动命令。非 Git 目录加 `--name "会话名"`。返回完整会话 ID。
 - 只在用户要求持续整理时运行 `resume --rename watch --interval 60`，前台监听，Ctrl+C 停止。只在用户明确要求模型时加 `--model haiku` 或 `--model pi:提供方/模型ID`。即使预览也可能把筛查后的短请求发给服务商并产生费用。
+
+## 安装与更新
+
+程序和 skill 分开安装、分开更新。只在用户要求时运行：
+
+```bash
+resume --update                                   # 更新程序
+npx skills add ZephyrDeng/resume -g -y            # 给 Claude Code、Codex 等安装这个 skill
+npx skills update resume-session -g -y            # 更新用上一条命令装的 skill
+pi install git:github.com/ZephyrDeng/resume       # pi：skill 加 hook
+```
+
+- `resume --update` 拒绝更新时，先用 `which -a resume` 看程序在哪。在 Go 的 bin 目录就运行 `go install github.com/ZephyrDeng/resume@latest`；由包管理器安装就用它升级。
+- `~/.agents/skills/resume-session` 本身是符号链接时，skill 由用户自己维护，不要重装覆盖。
 
 ## 注意
 
