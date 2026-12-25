@@ -16,6 +16,7 @@ type query struct {
 	toolTerms []string
 	text      string // 去掉筛选条件后的关键词
 	rules     []func(s *segment, i int) bool
+	project   func(cwd string) bool // 同一档里先列这个项目的会话；nil 是不分
 }
 
 func parseQuery(q string, now time.Time) query {

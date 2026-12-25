@@ -301,7 +301,7 @@ func Test候选很多时和逐字查找一致(t *testing.T) {
 		}
 		for _, limit := range []int{1, 3, 10, 30, 100, 1000} {
 			var got []string
-			for _, h := range x.exact(strings.Fields(q), x.allowed(query{}), limit) {
+			for _, h := range x.exact(strings.Fields(q), x.allowed(query{}), limit, nil) {
 				got = append(got, text(h.seg.field(h.i, fID)))
 			}
 			if short := want[:min(limit, len(want))]; len(want) == 0 || !slices.Equal(got, short) {

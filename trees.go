@@ -99,6 +99,36 @@ func findTrees(x *index) *checkouts {
 	return c
 }
 
+// 判断一个目录和 dir 是不是同一个项目：同一主仓的检出目录（包括已删的工作树），不在仓库里时是 dir 和它下面。
+// 家目录和根目录不算项目，返回 nil。第一屏就要用，所以只读 .git，不等 findTrees
+func projectAt(dir string) func(cwd string) bool {
+	repo := mainRepo(dir)
+	roots := []string{first(repo, dir)}
+	if real, err := filepath.EvalSymlinks(roots[0]); err == nil && real != roots[0] {
+		roots = append(roots, real)
+	}
+	if slices.Contains(roots, home) || slices.Contains(roots, "/") {
+		return nil
+	}
+	if repo != "" {
+		for _, r := range slices.Clone(roots) {
+			roots = append(roots, filepath.Dir(r)+"/.rex-worktrees/"+filepath.Base(r))
+		}
+		metas, _ := os.ReadDir(repo + "/.git/worktrees")
+		for _, m := range metas {
+			if b, err := os.ReadFile(repo + "/.git/worktrees/" + m.Name() + "/gitdir"); err == nil {
+				roots = append(roots, filepath.Dir(strings.TrimSpace(string(b))))
+			}
+		}
+	}
+	return func(cwd string) bool {
+		if m := orcaTree.FindStringSubmatch(cwd); m != nil && repo != "" && m[1] == filepath.Base(repo) {
+			return true
+		}
+		return slices.ContainsFunc(roots, func(r string) bool { return cwd == r || strings.HasPrefix(cwd, r+"/") })
+	}
+}
+
 // 记下每个工作树的分支，通常什么都没变，那就什么都不写
 // 记下现存的工作树在哪个分支，删掉以后才能重建
 func (c *checkouts) note() error {

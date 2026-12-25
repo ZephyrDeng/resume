@@ -47,6 +47,8 @@ type ui struct {
 	view  int    // 0 会话，1 工作树
 	in    *group // 只看这个工作树里的会话
 
+	project func(cwd string) bool // 是不是在当前项目里
+
 	found   []*session
 	local   []string // found 在重排以前的顺序
 	asked   bool     // 这次输入按过 Ctrl-R
@@ -91,6 +93,9 @@ func pick(x *index, q string) error {
 	}
 	u := &ui{theme: terminalTheme(), scr: scr, post: make(chan func(), 64), input: []rune(q), cur: len([]rune(q)), limit: 200,
 		marked: map[string]*session{}, notes: map[string]string{}, present: map[string]bool{}, stop: func() {}}
+	if wd, err := os.Getwd(); err == nil {
+		u.project = projectAt(wd)
+	}
 	u.startIcons()
 	err = u.run(x)
 	u.closeSuggestions()
@@ -280,6 +285,7 @@ func (u *ui) search() {
 	}
 	u.groups = nil
 	if u.view == 0 {
+		q.project = u.project
 		found, ids := u.x.search(q, u.limit), []string{}
 		for _, s := range found {
 			ids = append(ids, s.id)
@@ -855,7 +861,7 @@ func (u *ui) sessionRow(r *cells, s *session, selected bool, w int, terms []stri
 	r.to(w)
 }
 
-// 工作树写成绿色的 ⎇ 名字，已删的是红色；普通目录只有名字
+// 工作树写成绿色的 ⎇ 名字，已删的是红色；普通目录只有名字。当前项目的名字加粗，用主色
 func (u *ui) where(r *cells, cwd string, max int, terms []string) {
 	g, style, name := u.groupOf(cwd), dim, place(cwd)
 	if g != nil && g.path != g.repo {
@@ -865,6 +871,9 @@ func (u *ui) where(r *cells, cwd string, max int, terms []string) {
 		r.put(style, "⎇ ", 2)
 		max -= 2
 		name = place(g.path)
+	}
+	if u.project != nil && u.project(cwd) {
+		style = "1;" + accent
 	}
 	if w := width(name); w > max { // 结尾更能区分，截掉开头
 		name = strings.TrimRight(fit(name, max), " ")

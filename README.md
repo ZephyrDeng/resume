@@ -49,7 +49,7 @@ The first run builds an index, which takes about 12 seconds for 5,500 coding ses
 
 ## Picker
 
-The **sessions** tab lists conversations; the **worktrees** tab lists checkouts, including those without any session, and Enter shows the sessions inside one. In both, `◆` is a main repository, a green `⎇` a worktree, and a red `⎇` a deleted worktree that can be recreated.
+The **sessions** tab lists conversations; the **worktrees** tab lists checkouts, including those without any session, and Enter shows the sessions inside one. When you open the picker inside a project, that project's sessions come first, with the directory name in bold. In both tabs, `◆` is a main repository, a green `⎇` a worktree, and a red `⎇` a deleted worktree that can be recreated.
 
 | Key | Action |
 |---|---|
@@ -226,6 +226,8 @@ Optional `~/.config/resume/organize.json` settings apply only to the organizer.
 1. Sessions whose title, path or branch contains every word come first, newest first.
 2. The rest are ordered by BM25 over passages of about 600 characters. A word that almost never occurs is taken as a typo of the closest one (one letter off, two for words of 8 letters or more).
 3. A single word gives nothing to compare, so literal matches are ordered by recency.
+
+In the picker, sessions of the current project come before others in the lists ordered by recency: the initial list, and matches of equal strength. A stronger match elsewhere still wins, and BM25 order is unchanged. A project is a repository with all its worktrees (deleted ones too, in the [recognised locations](#what-happens-on-resume)), or the current directory outside Git. Opened from your home directory, the picker orders by recency alone. `--json` and piped output ignore the current directory; use `dir:` there.
 
 ### Optional: Jev reranking
 

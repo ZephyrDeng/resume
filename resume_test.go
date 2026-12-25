@@ -86,6 +86,7 @@ func id(n int) string { return fmt.Sprintf("0000000%d-0000-4000-8000-00000000000
 type world struct {
 	*testing.T
 	home, repo, trees string
+	dir               string // 在哪个目录打开选择器，空的是测试自己的目录
 	env               []string
 }
 
@@ -428,6 +429,7 @@ func (w *world) pick(query string, steps ...string) string {
 		args = []string{"-q", "-c", strings.ReplaceAll(inTerminal, "$0", os.Args[0]), "/dev/null"}
 	}
 	c := exec.CommandContext(ctx, "script", args...)
+	c.Dir = w.dir
 	var out output
 	c.Stdout, c.Stderr = &out, &out
 	c.Env, c.WaitDelay = append(append(os.Environ(), w.env...), "TERM=xterm-256color", "SHELL=/bin/sh"), time.Second
@@ -468,6 +470,47 @@ func Test选择器打开就有列表_选中即恢复(t *testing.T) {
 	w.run() // 先建好索引
 	w.match(w.pick("画架构图", until+"画架构图", "\r"), "假的 agy --conversation "+id(6))
 	w.match(w.pick("", until+"● ", "订单", until+"排查 100%_失败", "\r"), "正在跑，已切到 Rex「工作」")
+}
+
+func Test选择器先列当前项目(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.dir = w.home + "/code/other"
+	os.MkdirAll(w.dir, 0o755)
+	w.git(w.dir, "init", "-q", "-b", "main")
+	w.claude(7, w.dir, "别的项目 共同词", "main", "default", "cli")
+	w.write(w.home+"/.pi/agent/sessions/x/b.jsonl", jsonl(M{"type": "session", "id": id(8), "cwd": w.repo}, piMessage("2026-12-04T00:00:00Z", "共同词 结账页")))
+	w.run()
+	out := w.pick("", until+"画架构图", "\r")
+	w.match(out, "假的 claude --resume "+id(7))
+	w.match(out, `;1;38;5;75mother`) // 当前项目的目录名突出，别的项目是灰的
+	w.match(out, `\[0;38;5;244mapp`)
+	w.match(w.pick("共同词", until+"结账页", "\r"), "假的 claude --resume "+id(7))
+	w.match(w.pick("结账页", until+"别的项目", "\r"), "假的 pi --session .*/b.jsonl") // 标题命中仍排在回复命中前面
+	w.match(strings.Split(w.run("共同词").stdout, "\n")[1], id(8))              // 重定向的输出不受所在目录影响
+}
+
+func Test判断是不是当前项目(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	far := w.home + "/elsewhere/tree"
+	w.git(w.repo, "worktree", "add", "-q", "-b", "far", far)
+	for _, from := range []string{w.repo, far, w.trees + "/T9-lonely"} {
+		in := projectAt(from)
+		for _, d := range []string{w.repo, w.repo + "/sub", far, w.trees + "/T2-deleted", w.home + "/orca/workspaces/app/x"} {
+			if !in(d) {
+				t.Errorf("从 %s 看，%s 应属于当前项目", from, d)
+			}
+		}
+		for _, d := range []string{w.repo + "-other", w.home + "/code", w.home + "/orca/workspaces/other/x"} {
+			if in(d) {
+				t.Errorf("从 %s 看，%s 不属于当前项目", from, d)
+			}
+		}
+	}
+	if projectAt(home) != nil || projectAt("/") != nil {
+		t.Error("家目录和根目录不算项目")
+	}
 }
 
 func Test首次运行边建索引边显示(t *testing.T) {

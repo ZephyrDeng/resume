@@ -18,6 +18,7 @@ import (
 type hit struct {
 	slot
 	tier  int
+	other bool // 不属于当前项目
 	t     int64
 	score float32
 	check bool
@@ -72,22 +73,42 @@ func newBest(n int, less func(a, b hit) int) *best {
 
 func newer(a, b hit) int { return cmp.Compare(b.t, a.t) }
 
-func recent(x *index, ok [][]bool, limit int) []hit {
-	top := newBest(limit, newer)
+// 当前项目的在前，然后按最近活动
+func closer(a, b hit) int {
+	if a.other != b.other {
+		if b.other {
+			return -1
+		}
+		return 1
+	}
+	return newer(a, b)
+}
+
+func (h *hit) outside(project func(string) bool) bool {
+	return project != nil && !project(text(h.seg.field(h.i, fCwd)))
+}
+
+func recent(x *index, ok [][]bool, limit int, project func(string) bool) []hit {
+	top := newBest(limit, closer)
 	for n, s := range x.segs {
 		for i, ok := range ok[n] {
 			if ok {
-				top.add(hit{slot: slot{s, i}, t: s.time(i)})
+				h := hit{slot: slot{s, i}, t: s.time(i)}
+				h.other = h.outside(project)
+				top.add(h)
 			}
 		}
 	}
 	return top.trim()
 }
 
-// 第一路：所有词都字面命中。标题、路径、分支命中的在前，然后是你说过的话、agent 的回复，同档按最近活动
-func (x *index) exact(terms []string, ok [][]bool, limit int) []hit {
-	order := func(a, b hit) int { return cmp.Or(cmp.Compare(a.tier, b.tier), newer(a, b)) }
+// 第一路：所有词都字面命中。标题、路径、分支命中的在前，然后是你说过的话、agent 的回复，同档先列当前项目，再按最近活动
+func (x *index) exact(terms []string, ok [][]bool, limit int, project func(string) bool) []hit {
+	order := func(a, b hit) int { return cmp.Or(cmp.Compare(a.tier, b.tier), closer(a, b)) }
 	found := x.literal(terms, ok)
+	for i := range found {
+		found[i].other = found[i].outside(project)
+	}
 	slices.SortFunc(found, order)
 	var sure []hit // 核对只会让一条往后排，所以按顺序核对，前 limit 条都定下来就停
 	for size := limit; len(found) > 0 && (len(sure) < limit || order(sure[limit-1], found[0]) > 0); size *= 2 {
@@ -606,7 +627,7 @@ func (x *index) searchMode(q query, limit int, explain bool) []*session {
 		hints = &near
 	}
 	if len(terms) == 0 {
-		merged = recent(x, ok, limit+limit/4)
+		merged = recent(x, ok, limit+limit/4, q.project)
 	} else {
 		var a, b []hit
 		// All literal hits precede BM25 for a one-word query. For a
@@ -619,7 +640,7 @@ func (x *index) searchMode(q query, limit int, explain bool) []*session {
 			dense = few >= max(3, limit)
 		}
 		if dense {
-			a = x.exact(terms, ok, limit)
+			a = x.exact(terms, ok, limit, q.project)
 			ids := make(map[string]bool, len(a))
 			for _, h := range a {
 				ids[text(h.seg.field(h.i, fID))] = true
@@ -630,7 +651,7 @@ func (x *index) searchMode(q query, limit int, explain bool) []*session {
 		} else {
 			both := make(chan struct{})
 			go func() { b = x.relevantWith(q.text, ok, limit, hints); close(both) }()
-			a = x.exact(terms, ok, limit)
+			a = x.exact(terms, ok, limit, q.project)
 			<-both
 		}
 		top := len(a)
