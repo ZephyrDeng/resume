@@ -189,9 +189,22 @@ func verifyBinary(path, tag string) error {
 	}
 	return nil
 }
+
+// Directories where the user, not a package manager, puts the binary.
+func installDirs() []string {
+	dirs := []string{home + "/.local/bin", home + "/bin", home + "/go/bin", os.Getenv("GOBIN")}
+	for _, p := range filepath.SplitList(os.Getenv("GOPATH")) {
+		dirs = append(dirs, p+"/bin")
+	}
+	return dirs
+}
 func managed(path string) error {
-	if !filepath.IsAbs(home) || path != filepath.Join(home, ".local/bin/resume") {
-		return errors.New("self-update only supports a standalone ~/.local/bin/resume; use your package manager")
+	// A trailing slash in PATH reaches os.Executable as "bin//resume".
+	path = filepath.Clean(path)
+	if !filepath.IsAbs(home) || !slices.ContainsFunc(installDirs(), func(dir string) bool {
+		return filepath.IsAbs(dir) && path == filepath.Join(dir, "resume")
+	}) {
+		return fmt.Errorf("self-update does not manage %s; use your package manager, or install to ~/.local/bin/resume", path)
 	}
 	if real, e := filepath.EvalSymlinks(path); e != nil || real != path {
 		return errors.New("refusing symlink installation")

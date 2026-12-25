@@ -37,9 +37,9 @@ In a terminal this opens a picker: Enter resumes the session right there. Agents
 )
 ```
 
-Put `~/.local/bin` on your `PATH`. If you install with `go install github.com/ZephyrDeng/resume@latest` or a package manager, keep using that installer.
+Put `~/.local/bin` on your `PATH`. You can also install with `go install github.com/ZephyrDeng/resume@latest`. If you use a package manager, keep upgrading with it.
 
-**Standalone updates**  Use `resume --update check` to compare versions, `resume --update` to install the latest stable release and `resume --update rollback` to restore the previous binary. Updates require a writable, user-owned stable binary at `~/.local/bin/resume` without symlinks. Set `RESUME_AUTO_UPDATE=1` to check and install in the background at most daily on search. Unset it before rolling back. Checks are off by default.
+**Standalone updates**  Use `resume --update check` to compare versions, `resume --update` to install the latest stable release and `resume --update rollback` to restore the previous binary. Updates require a writable, user-owned stable binary without symlinks in `~/.local/bin`, `~/bin` or a Go install directory (`$GOBIN`, `$GOPATH/bin`, `~/go/bin`). Set `RESUME_AUTO_UPDATE=1` to check and install in the background at most daily on search. Unset it before rolling back. Checks are off by default.
 
 The updater uses HTTPS, verifies GitHub's SHA-256 digests for the archive and `checksums.txt`, checks the archive against that file and checks the Go module, version and platform before an atomic replacement. The initial install script checks the checksum file only. These checks share a GitHub trust source. They provide no independent signature or protection against a compromised publisher.
 

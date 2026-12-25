@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -40,6 +41,37 @@ func TestReleaseIntegrity(t *testing.T) {
 	}
 	if _, e := checkedArchive("asset", []byte(sum), b.Bytes()[:5]); e == nil {
 		t.Fatal("short download")
+	}
+}
+func TestManagedPaths(t *testing.T) {
+	emptyHome(t)
+	real, e := filepath.EvalSymlinks(home) // macOS temp dirs sit behind a /var symlink
+	if e != nil {
+		t.Fatal(e)
+	}
+	home = real
+	t.Setenv("GOBIN", home+"/gobin")
+	t.Setenv("GOPATH", home+"/a:"+home+"/b")
+	for _, dir := range []string{".local/bin", "bin", "go/bin", "gobin", "a/bin", "b/bin"} {
+		put(t, dir+"/resume", "x")
+		for _, path := range []string{home + "/" + dir + "/resume", home + "/" + dir + "//resume"} {
+			if e := managed(path); e != nil {
+				t.Fatal(path, e)
+			}
+		}
+	}
+	put(t, "Cellar/bin/resume", "x")
+	if e := managed(home + "/Cellar/bin/resume"); e == nil || !strings.Contains(e.Error(), "/Cellar/bin/resume") {
+		t.Fatal("package path", e)
+	}
+	if e := os.Remove(home + "/bin/resume"); e != nil {
+		t.Fatal(e)
+	}
+	if e := os.Symlink(home+"/Cellar/bin/resume", home+"/bin/resume"); e != nil {
+		t.Fatal(e)
+	}
+	if managed(home+"/bin/resume") == nil {
+		t.Fatal("symlink")
 	}
 }
 func TestUnsafeUpdate(t *testing.T) {

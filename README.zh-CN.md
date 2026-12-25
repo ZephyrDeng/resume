@@ -36,9 +36,9 @@ resume 登录页 白屏      # 匹配标题、路径、分支和对话正文
 )
 ```
 
-把 `~/.local/bin` 加入 `PATH`。也可以用 `go install github.com/ZephyrDeng/resume@latest`，之后继续用原安装方式升级。
+把 `~/.local/bin` 加入 `PATH`。也可以用 `go install github.com/ZephyrDeng/resume@latest`。
 
-**更新独立安装**  用 `resume --update check` 查看本机与 GitHub 最新稳定版，`resume --update` 安装新版，`resume --update rollback` 恢复保留的上一版。只管理用户拥有且可写、没有符号链接的 `~/.local/bin/resume` 稳定版。包管理器安装请用原工具升级。显式设置 `RESUME_AUTO_UPDATE=1` 后，普通搜索会在后台每天最多检查并更新一次，回滚前请关闭该选项。默认不检查。
+**更新独立安装**  用 `resume --update check` 查看本机与 GitHub 最新稳定版，`resume --update` 安装新版，`resume --update rollback` 恢复保留的上一版。只管理 `~/.local/bin`、`~/bin` 和 Go 安装目录（`$GOBIN`、`$GOPATH/bin`、`~/go/bin`）里用户拥有且可写、没有符号链接的稳定版。包管理器安装请用原工具升级。显式设置 `RESUME_AUTO_UPDATE=1` 后，普通搜索会在后台每天最多检查并更新一次，回滚前请关闭该选项。默认不检查。
 
 更新器通过 HTTPS 拉取官方发布文件，校验 GitHub API 中两个文件的 SHA-256 摘要、`checksums.txt`、Go 模块、版本及平台，再做同目录原子替换。初次安装脚本仅核对校验和。这些信息来自同一个 GitHub 仓库，无法防范发布者账户失陷，也不提供独立签名。
 
