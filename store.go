@@ -27,7 +27,7 @@ import (
 // 改过的会话写进新的一块，旧块里的那份记为作废；相邻的块差不多大时就合并，所以块的个数始终很少。
 // 清单靠改名原子替换，读的人不用加锁；写的人用 lock 文件排队。
 
-const schema = 9 // 改了解析、分词或文件格式就加一，旧索引会自动重建
+const schema = 10 // 改了解析、分词或文件格式就加一，旧索引会自动重建
 
 func cacheDir() string { return home + "/.cache/resume/" }
 
@@ -64,6 +64,7 @@ const footer = 9 * 8
 const ( // 标志
 	isHidden = 1 << iota // 没有真人输入、子 agent 等：不显示，只为了不重复解析
 	isYolo
+	isSubagent
 )
 
 // 段落的种类。标题一栏含完整路径、id，只用来找字面命中，不打分
@@ -134,7 +135,7 @@ func (s *segment) bodyOf(i, f int) []byte { return s.body[u64(s.bodyAt, 4*i+f):u
 
 func (s *segment) session(i int) *session {
 	f := func(n int) string { return text(s.field(i, n)) }
-	return &session{file: f(fFile), id: f(fID), agent: f(fAgent), cwd: f(fCwd), branch: f(fBranch), title: f(fTitle), t: s.time(i), yolo: s.is(i, isYolo),
+	return &session{file: f(fFile), id: f(fID), agent: f(fAgent), cwd: f(fCwd), branch: f(fBranch), title: f(fTitle), t: s.time(i), yolo: s.is(i, isYolo), subagent: s.is(i, isSubagent),
 		prompts: text(s.bodyOf(i, bPrompts)), replies: text(s.bodyOf(i, bReplies)), turns: s.bodyOf(i, bTurns), calls: text(s.bodyOf(i, bTools))}
 }
 
@@ -224,6 +225,9 @@ func (b *builder) record(t int64, stamp uint64, flags int, fields [6][]byte, bod
 // 权重是标题 2、你说的话 1.5、回复 1，存成两倍的整数
 func (b *builder) add(s *session, stamp uint64, hidden bool, chunks []chunk) {
 	owner, flags := b.sessions(), 0
+	if s.subagent {
+		flags |= isSubagent
+	}
 	if s.yolo {
 		flags |= isYolo
 	}
@@ -341,13 +345,16 @@ func (b *builder) finish() error {
 // 某一时刻的完整索引。打开后不再变；更新会得到新的一份
 type index struct {
 	manifest
+	dir  string
 	segs []*segment
 }
 
-func openIndex() (*index, error) {
+func openIndex() (*index, error) { return openIndexAt(cacheDir()) }
+
+func openIndexAt(dir string) (*index, error) {
 	for try := 0; ; try++ {
-		x := &index{manifest: manifest{Schema: schema}}
-		b, err := os.ReadFile(cacheDir() + "index.json")
+		x := &index{dir: dir, manifest: manifest{Schema: schema}}
+		b, err := os.ReadFile(dir + "index.json")
 		if errors.Is(err, fs.ErrNotExist) {
 			return x, nil
 		}
@@ -361,7 +368,7 @@ func openIndex() (*index, error) {
 		x.manifest = m
 		for _, g := range m.Segs {
 			var s *segment
-			if b, err = mapFile(cacheDir() + g.Name); err == nil {
+			if b, err = mapFile(dir + g.Name); err == nil {
 				if s, err = parseSegment(g.Name, b); err == nil {
 					for _, i := range g.Dead {
 						s.dead[i] = true
@@ -377,7 +384,7 @@ func openIndex() (*index, error) {
 			return x, nil
 		}
 		if try == 3 { // 读清单和打开块之间，别的进程可能刚好合并过；一直这样就是文件坏了或被清理工具删了
-			return &index{manifest: manifest{Schema: schema}}, nil
+			return &index{dir: dir, manifest: manifest{Schema: schema}}, nil
 		}
 		time.Sleep(time.Duration(try) * 5 * time.Millisecond)
 	}
@@ -425,7 +432,7 @@ type slot struct {
 // 写入新会话、作废旧的，返回新索引。add 往新块里写，并返回要作废的。调用时要握着锁，而且 x 是最新的
 func (x *index) commit(archive int64, add func(*builder) ([]slot, error)) (*index, error) {
 	name := fmt.Sprintf("seg-%d", time.Now().UnixNano())
-	f, err := os.OpenFile(cacheDir()+name, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
+	f, err := os.OpenFile(x.dir+name, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
 	if err != nil {
 		return nil, err
 	}
@@ -433,7 +440,7 @@ func (x *index) commit(archive int64, add func(*builder) ([]slot, error)) (*inde
 	out := bufio.NewWriterSize(f, 1<<20)
 	b := newBuilder(out)
 	if dead, err := add(b); err != nil {
-		os.Remove(cacheDir() + name)
+		os.Remove(x.dir + name)
 		return nil, err
 	} else {
 		segs := slices.Clone(x.segs)
@@ -465,10 +472,10 @@ func (x *index) commit(archive int64, add func(*builder) ([]slot, error)) (*inde
 		for _, s := range segs[keep:] {
 			b.merge(s)
 		}
-		next := &index{manifest: manifest{Schema: schema, Archive: archive}, segs: segs[:keep:keep]}
+		next := &index{dir: x.dir, manifest: manifest{Schema: schema, Archive: archive}, segs: segs[:keep:keep]}
 		if err = errors.Join(b.finish(), out.Flush()); err == nil {
 			var whole []byte
-			if whole, err = mapFile(cacheDir() + name); err == nil {
+			if whole, err = mapFile(x.dir + name); err == nil {
 				var s *segment
 				if s, err = parseSegment(name, whole); err == nil {
 					if s.sessions > 0 {
@@ -481,7 +488,7 @@ func (x *index) commit(archive int64, add func(*builder) ([]slot, error)) (*inde
 			}
 		}
 	}
-	os.Remove(cacheDir() + name)
+	os.Remove(x.dir + name)
 	return nil, err
 }
 
@@ -505,13 +512,13 @@ func (x *index) save() error {
 	if err != nil {
 		return err
 	}
-	tmp := cacheDir() + "index.json.new"
-	if err := errors.Join(os.WriteFile(tmp, b, 0o600), os.Rename(tmp, cacheDir()+"index.json")); err != nil {
+	tmp := x.dir + "index.json.new"
+	if err := errors.Join(os.WriteFile(tmp, b, 0o600), os.Rename(tmp, x.dir+"index.json")); err != nil {
 		return err
 	}
 	// 清掉不再用的块，和 0.3 及更早版本留下的文件。正要打开它们的进程会发现文件没了，重读清单即可
 	for _, p := range []string{"seg-*", "posts-*", "index.db*"} {
-		files, _ := filepath.Glob(cacheDir() + p)
+		files, _ := filepath.Glob(x.dir + p)
 		for _, f := range files {
 			if !used[filepath.Base(f)] {
 				os.Remove(f)

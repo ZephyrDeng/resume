@@ -68,7 +68,7 @@ func (b *best) trim() []hit {
 }
 
 func newBest(n int, less func(a, b hit) int) *best {
-	return &best{n: n, list: make([]hit, 0, 4*n), less: less}
+	return &best{n: n, list: make([]hit, 0, min(4*n, 4096)), less: less}
 }
 
 func newer(a, b hit) int { return cmp.Compare(b.t, a.t) }
@@ -694,7 +694,7 @@ func (x *index) byID(prefix string) (*session, error) {
 	var found []*session
 	for _, s := range x.segs {
 		for i := range s.sessions {
-			if !s.dead[i] && prefix != "" && strings.HasPrefix(text(s.field(i, fID)), prefix) {
+			if !s.dead[i] && !s.is(i, isHidden) && prefix != "" && strings.HasPrefix(text(s.field(i, fID)), prefix) {
 				found = append(found, s.session(i))
 			}
 		}

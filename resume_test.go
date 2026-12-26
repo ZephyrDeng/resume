@@ -84,7 +84,7 @@ type M = map[string]any
 func id(n int) string { return fmt.Sprintf("0000000%d-0000-4000-8000-000000000000", n) }
 
 type world struct {
-	*testing.T
+	testing.TB
 	home, repo, trees string
 	dir               string // 在哪个目录打开选择器，空的是测试自己的目录
 	env               []string
@@ -171,13 +171,13 @@ func piMessage(at, text string) M {
 	return M{"type": "message", "timestamp": at, "message": M{"role": "user", "content": []M{{"type": "text", "text": text}}}}
 }
 
-func newWorld(t *testing.T) *world {
+func newWorld(t testing.TB) *world {
 	t.Helper()
 	home, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := &world{T: t, home: home, repo: home + "/code/app", trees: home + "/code/.rex-worktrees/app/proj"}
+	w := &world{TB: t, home: home, repo: home + "/code/app", trees: home + "/code/.rex-worktrees/app/proj"}
 	archive := home + "/archive"
 	w.env = []string{"RESUME_CLI=1", "CODEX_HOME=", "CLAUDE_CONFIG_DIR=", "RESUME_AUTO_UPDATE=", "RESUME_SUGGEST=", "HOME=" + home, "RESUME_ARCHIVE=" + archive, "REX_BLOCK=block:me", "PATH=" + fakes + ":" + os.Getenv("PATH"),
 		"RESUME_JEV_URL=", "RESUME_JEV_KEY=", "RESUME_JEV_MODEL=", "RESUME_JEV_DELAY="} // 测试不得用到开发者自己的配置
@@ -432,7 +432,8 @@ func (w *world) pick(query string, steps ...string) string {
 	c.Dir = w.dir
 	var out output
 	c.Stdout, c.Stderr = &out, &out
-	c.Env, c.WaitDelay = append(append(os.Environ(), w.env...), "TERM=xterm-256color", "SHELL=/bin/sh"), time.Second
+	env := slices.DeleteFunc(os.Environ(), func(s string) bool { return strings.HasPrefix(s, "NO_COLOR=") })
+	c.Env, c.WaitDelay = append(append(env, w.env...), "TERM=xterm-256color", "SHELL=/bin/sh"), time.Second
 	keys, err := c.StdinPipe()
 	if err != nil {
 		w.Fatal(err)
@@ -587,8 +588,8 @@ func TestJSON输出给agent用(t *testing.T) {
 	got := w.json("订单")[0]
 	w.equal(got.Excerpts[0], "你：…排查 100%_失败 的订单…")
 	got.Excerpts, got.Time = nil, ""
-	w.equal(fmt.Sprint(got), fmt.Sprint(item{Kind: "session", ID: id(1), Agent: "claude", State: "running", Title: "排查 100%_失败 的订单", Cwd: w.repo, Branch: "main",
-		File: w.home + "/.claude/projects/p1/" + id(1) + ".jsonl"}))
+	w.equal(fmt.Sprint(got), fmt.Sprint(item{Title: "排查 100%_失败 的订单", metadata: metadata{Kind: "session", ID: id(1), Agent: "claude", State: "running", Cwd: w.repo, Branch: "main",
+		File: w.home + "/.claude/projects/p1/" + id(1) + ".jsonl"}}))
 	w.equal(w.json("修登录")[0].State, "dir_deleted")
 	w.equal(w.json("老会话")[0].State, "archived")
 	w.equal(w.json("画架构图")[0].State, "ready")
@@ -612,7 +613,7 @@ func TestShow和内置skill(t *testing.T) {
 	w := newWorld(t)
 	w.match(w.run("--show", id(4)[:9], "登录").stdout, `重建工作树[\s\S]*命中[\s\S]*修登录`)
 	w.equal(w.run("--show").code, 1)
-	w.match(w.run("--skill").stdout, `^---\nname: resume-session\n`)
+	w.match(w.run("--skill").stdout, `^---\nname: resume-context\n`)
 }
 
 func Test写错的选项报错_不当成关键词(t *testing.T) {
@@ -799,8 +800,6 @@ func Test拼错也能找到(t *testing.T) {
 }
 
 func TestPickerAgentIcons(t *testing.T) {
-	t.Setenv("NO_COLOR", "")
-	os.Unsetenv("NO_COLOR")
 	w := newWorld(t)
 	w.env = append(w.env, "LANG=zh_CN.UTF-8", "TERM_PROGRAM=rex", "TMUX=", "STY=", "WEZTERM_EXECUTABLE=", "RESUME_ASCII=0")
 	w.run()

@@ -129,7 +129,30 @@ resume -o <id>…               # reopen in a new terminal window
 
 Each result has `kind` (`session`, or `worktree` for a checkout without sessions), `id`, `agent`, `state` (`ready`, `running`, `dir_deleted`, `archived`), `time`, `title`, `cwd`, `branch`, `file` and `excerpts`. The session that runs the command is left out, since it always contains the words it just searched for.
 
-The bundled skill, [`resume-session`](skills/resume-session/SKILL.md), teaches an agent this flow:
+### Project history and stable JSON contract
+
+```bash
+resume --json project:. 'date:<7d' --limit 20 --offset 0 --metadata-only
+resume --json "project:$PWD" agent:codex,pi --all --metadata-only
+resume --json project:. --include-subagents SQLite
+resume --show ID --json --role user
+resume --show ID --json --context 3 SQLite
+```
+
+Use `project:.` or `project:<path>` as a separate argument before `--`. The filter applies before ranking and combines with dates, agents, branches and keywords. A project includes linked checkouts sharing a Git common directory and clones with the same normalized origin. SSH and HTTPS addresses can match. Remote credentials, query strings and fragments are stripped from project keys. A similar directory name or a shared commit alone gives no match.
+
+The first index scan or a hook records session membership in `~/.local/share/resume/notes.db`. Codex can supply `repository_url`. Recorded sessions survive worktree removal and directory reuse. Old sessions without reliable evidence stay out of project results. Try `dir:` for a broader substring search. Project membership alone does not establish that a deleted checkout can be rebuilt.
+
+- The fields above are stable strings except `excerpts`, a string array. `time` uses RFC 3339. Unknown strings such as an unrecorded branch are empty. Ignore additional fields. Each entry has at most two excerpts of up to 160 characters of source text each. Filter-only searches normally return an empty excerpt array.
+- Project matches add `project_evidence` with `git_common_dir`, `origin` or `recorded_session`. `--include-subagents` adds recognized Claude Code, Codex and pi workers with `subagent: true`. Use the same switch for inspection. Workers have a separate on-demand index and are for inspection only.
+- These extended searches list sessions only and skip Jev. `--metadata-only` omits both `excerpts` and `title`, which may quote a prompt. Paths and branches can still be sensitive. `--all` returns the complete array. `--limit N` returns `{"total":45,"items":[…]}` with a positive page size and optional zero-based `--offset M`. Keep the query, time window and index unchanged between pages. Restart if the candidate set changes.
+- For Claude Code, Codex and pi, `--show ID --json` returns an array ordered by source position. Each message has string fields `role`, `text`, `file`, an optional source timestamp `time` and a one-based integer `line`. Each text is capped at 2,000 characters with `truncated: true` when clipped. Use `--role user|assistant|tool` to filter first. The default is the last 50 messages. With a literal phrase, the first hit is returned with up to `--context N` messages on each side (0–20, default 0). No match gives `[]`. Tool results require `--include-tools`.
+
+**Privacy.** Review and redact paths, messages and tool results locally before sharing. A remote agent generating a progress brief may send this material to its model provider. The agent checks git, PRs and issues separately and groups the brief by topic, citing session IDs for verification and reopening.
+
+Ask your coding agent for “recall this project from the last week” or “tldr” for one to three sentences. Ask for “recap” for topics, evidence and next steps. When authorized, the skill can use one lightweight model call in the harness running the skill. For example, Pi can summarize a Claude Code session with a Pi model. No other harness is launched. This may incur charges. The main session verifies sources and attaches session IDs, or writes the summary itself when delegation is unavailable. Ordinary search and reopening skip this step.
+
+Use these commands to install or inspect the bundled [`resume-context`](skills/resume-context/SKILL.md) skill.
 
 ```bash
 npx skills add ZephyrDeng/resume             # Claude Code, Codex and others
@@ -137,7 +160,7 @@ pi install git:github.com/ZephyrDeng/resume  # pi: the skill plus the hook below
 resume --skill                               # or print it and put it wherever you like
 ```
 
-It is not called `resume` because a skill with that name would replace Claude Code's own `/resume`.
+Try “Use resume-context to recap the last week on this project.” The skill name leaves Claude Code’s built-in `/resume` command available.
 
 ## What happens on resume
 
@@ -227,7 +250,7 @@ Optional `~/.config/resume/organize.json` settings apply only to the organizer.
 2. The rest are ordered by BM25 over passages of about 600 characters. A word that almost never occurs is taken as a typo of the closest one (one letter off, two for words of 8 letters or more).
 3. A single word gives nothing to compare, so literal matches are ordered by recency.
 
-In the picker, sessions of the current project come before others in the lists ordered by recency: the initial list, and matches of equal strength. A stronger match elsewhere still wins, and BM25 order is unchanged. A project is a repository with all its worktrees (deleted ones too, in the [recognised locations](#what-happens-on-resume)), or the current directory outside Git. Opened from your home directory, the picker orders by recency alone. `--json` and piped output ignore the current directory; use `dir:` there.
+In the picker, sessions of the current project come before others in the lists ordered by recency: the initial list, and matches of equal strength. A stronger match elsewhere still wins, and BM25 order is unchanged. A project is a repository with all its worktrees (deleted ones too, in the [recognised locations](#what-happens-on-resume)), or the current directory outside Git. Opened from your home directory, the picker orders by recency alone. `--json` and piped output ignore the current directory; use `dir:` for path text or `--json project:.` for Git membership.
 
 ### Optional: Jev reranking
 
@@ -240,7 +263,7 @@ export RESUME_JEV_MODEL=jev-latest              # default
 export RESUME_JEV_DELAY=300ms                   # default; any duration such as 1s, or manual
 ```
 
-In the picker, local results show up at once and Jev reorders them after you stop typing for `RESUME_JEV_DELAY`. Typing, moving the cursor or marking a session cancels it, so the list never changes while you are choosing. With `manual` it runs only on Ctrl-R. `--json` and piped output always use it.
+In the picker, local results show up at once and Jev reorders them after you stop typing for `RESUME_JEV_DELAY`. Typing, moving the cursor or marking a session cancels it, so the list never changes while you are choosing. With `manual` it runs only on Ctrl-R. Ordinary `--json` and piped searches use it for multi-word queries. The extended JSON modes above stay local.
 
 Requests go through the system's `curl`. Single-word searches skip it, except on Ctrl-R. If it fails or takes over 3 seconds, you get the local order and the reason.
 

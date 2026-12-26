@@ -1,6 +1,6 @@
 # Calls and attachments
 
-The two readers have different lifecycles. The normal index adds a fourth body field for call metadata, separate from prompts, replies and turn boundaries. Schema 9 rebuilds schema 8 indexes automatically. Only an explicit filter searches calls. The picker and `--show` identify these excerpts with `tool call`. Matching a call cannot establish what it returned or whether it ran successfully.
+The two readers have different lifecycles. The normal index adds a fourth body field for call metadata, separate from prompts, replies and turn boundaries. Schema 10 rebuilds older indexes once to record project membership and identify subagents. Structured message inspection reads the selected source directly. See the [JSON contract](../README.md#project-history-and-stable-json-contract). Only an explicit filter searches calls. The picker and `--show` identify these excerpts with `tool call`. Matching a call cannot establish what it returned or whether it ran successfully.
 
 `--images` uses its own source readers, private SQLite cache and lock. No image scans run during text indexing, search, recovery or terminal naming. The table describes recognized data shapes, with synthetic fixtures for media adapters. Real installations can use different versions of each format.
 

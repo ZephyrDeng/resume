@@ -268,20 +268,22 @@ func (x *index) diff(known map[string]slot, units []unit, archived bool) (todo [
 
 type job struct {
 	unit
-	data []byte // 只含这一个会话的一块索引
-	err  error
+	origin string
+	data   []byte // 只含这一个会话的一块索引
+	err    error
 }
 
 // 解析、切段、分词都在这里并行做完，写的时候只剩合并
-func (j *job) prepare(info map[string]side) {
+func (j *job) prepare(info map[string]side, subagents bool) {
 	p := &parsed{hidden: true}
 	if !isStore(j.unit) {
 		if p, j.err = agentOf(j.agent).parse(j.file); j.err != nil {
 			return
 		}
 	}
+	j.origin = p.origin
 	x := info[p.id]
-	s := &session{file: j.file, id: p.id, agent: j.agent, cwd: first(p.cwd, x.cwd), branch: p.branch, t: p.t, yolo: p.yolo}
+	s := &session{file: j.file, id: p.id, agent: j.agent, cwd: first(p.cwd, x.cwd), branch: p.branch, t: p.t, yolo: p.yolo, subagent: p.subagent}
 	s.title = first(p.named, x.title, p.title)
 	if s.title == "" && len(p.prompts) > 0 {
 		s.title = p.prompts[0]
@@ -289,6 +291,9 @@ func (j *job) prepare(info map[string]side) {
 	s.title = cut(oneLine(s.title), 120)
 	// 没有真人输入的空会话也记一条并隐藏，避免每次重新解析
 	hidden := p.hidden || x.hidden || len(p.prompts) == 0 || p.id == ""
+	if subagents {
+		hidden = !p.subagent || p.id == "" || len(p.prompts)+len(p.replies) == 0
+	}
 	var cs []chunk
 	if !hidden {
 		s.calls = p.calls.String()
@@ -312,11 +317,15 @@ func (x *index) refresh(step func(x *index, done, total int)) (*index, error) {
 			archived, units = true, append(units, listArchive()...)
 		}
 	}
-	todo, gone := x.diff(<-known, units, archived)
+	return x.refreshUnits(<-known, units, stamp, archived, step)
+}
+
+func (x *index) refreshUnits(known map[string]slot, units []unit, stamp int64, archived bool, step func(*index, int, int)) (*index, error) {
+	todo, gone := x.diff(known, units, archived)
 	if len(todo)+len(gone) == 0 && !archived {
 		return x, nil
 	}
-	unlock, err := waitFileLock(cacheDir() + "lock")
+	unlock, err := waitFileLock(x.dir + "lock")
 	if err != nil {
 		if len(x.segs) == 0 {
 			return x, fmt.Errorf("写不了索引：%w。在沙箱里运行时，要允许写 ~/.cache/resume 和 ~/.local/share/resume", err)
@@ -324,7 +333,7 @@ func (x *index) refresh(step func(x *index, done, total int)) (*index, error) {
 		return x, nil // 只能读的环境里，用上次的索引照样能搜
 	}
 	defer unlock()
-	now, err := openIndex()
+	now, err := openIndexAt(x.dir)
 	if err != nil {
 		return x, err
 	}
@@ -357,11 +366,12 @@ func (x *index) refresh(step func(x *index, done, total int)) (*index, error) {
 		}
 		old := x.byFile()
 		next, err := x.commit(at, func(b *builder) ([]slot, error) {
+			var records []membership
 			ready := make(chan *job, runtime.NumCPU())
 			go func() {
 				parallel(len(some), func(i int) {
 					j := &job{unit: some[i]}
-					j.prepare(info)
+					j.prepare(info, x.dir != cacheDir())
 					ready <- j
 				})
 				close(ready)
@@ -379,13 +389,21 @@ func (x *index) refresh(step func(x *index, done, total int)) (*index, error) {
 				if err != nil {
 					return nil, err
 				}
-				if b.merge(s); len(old) > 0 {
-					if k, ok := old[j.file]; ok {
-						gone = append(gone, k)
+				b.merge(s)
+				if k, ok := old[j.file]; ok {
+					gone = append(gone, k)
+					if (!k.seg.is(k.i, isHidden) || k.seg.is(k.i, isSubagent)) && bytes.Equal(s.field(0, fID), k.seg.field(k.i, fID)) {
+						continue
 					}
 				}
+				if !s.is(0, isHidden) || s.is(0, isSubagent) {
+					records = append(records, membership{agent: j.agent, origin: j.origin, id: string(s.field(0, fID)), cwd: string(s.field(0, fCwd))})
+				}
 			}
-			return gone, b.err
+			if b.err != nil {
+				return nil, b.err
+			}
+			return gone, rememberProjects(records)
 		})
 		if err != nil {
 			return x, err
@@ -400,3 +418,29 @@ func (x *index) refresh(step func(x *index, done, total int)) (*index, error) {
 
 // 一个数据库里有很多会话
 func isStore(u unit) bool { return agentOf(u.agent).expand != nil && strings.HasSuffix(u.file, ".db") }
+
+// 子会话单独建索引，避免改变普通查询的词频和排序。
+func (x *index) withSubagents() (*index, error) {
+	extra, err := openIndexAt(cacheDir() + "subagents/")
+	if err != nil {
+		return nil, err
+	}
+	var units []unit
+	for _, s := range x.segs {
+		for i := range s.sessions {
+			if !s.dead[i] && s.is(i, isSubagent) {
+				units = append(units, unit{text(s.field(i, fAgent)), text(s.field(i, fFile)), s.stamp(i)})
+			}
+		}
+	}
+	for _, u := range walk("claude", envPath("CLAUDE_CONFIG_DIR", home+"/.claude")+"/projects", 4, 4) {
+		if strings.Contains(u.file, "/subagents/agent-") {
+			units = append(units, u)
+		}
+	}
+	extra, err = extra.refreshUnits(extra.byFile(), units, 0, false, nil)
+	if err != nil {
+		return nil, err
+	}
+	return &index{segs: slices.Concat(x.segs, extra.segs)}, nil
+}

@@ -9,6 +9,7 @@ import (
 	"io"
 	"iter"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -22,12 +23,12 @@ import (
 // 解析：只留真人输入和 agent 正文，丢掉注入的技能清单、系统提醒、工具输出
 
 type parsed struct {
-	calls                         strings.Builder
-	id, cwd, branch, title, named string
-	hidden, yolo                  bool
-	t                             int64 // 最后一条消息的毫秒时间戳
-	prompts, replies              []string
-	mine                          []bool // 按发言顺序，每条是不是你说的
+	calls                                 strings.Builder
+	id, cwd, branch, title, named, origin string
+	hidden, yolo, subagent                bool
+	t                                     int64 // 最后一条消息的毫秒时间戳
+	prompts, replies                      []string
+	mine                                  []bool // 按发言顺序，每条是不是你说的
 }
 
 // 四家记录的字段并在一起，各取所需；字段名大小写不敏感
@@ -45,9 +46,12 @@ type record struct {
 	ID, Name string
 	// codex
 	Payload struct {
-		ID, Cwd, Type, Role string
-		Source, Content     json.RawMessage
-		Git                 struct{ Branch string }
+		ID, Cwd, Type, Role     string
+		Source, Content, Output json.RawMessage
+		Git                     struct {
+			Branch        string
+			RepositoryURL string `json:"repository_url"`
+		}
 	}
 	// agy
 	Content   json.RawMessage
@@ -68,7 +72,7 @@ var readers = map[string]struct {
 		case "permission-mode":
 			s.yolo = d.PermissionMode == "bypassPermissions"
 		}
-		if (d.Type != "user" && d.Type != "assistant") || d.IsSidechain {
+		if (d.Type != "user" && d.Type != "assistant") || d.IsSidechain && !s.subagent {
 			return "", nil, ""
 		}
 		if s.id == "" {
@@ -100,7 +104,8 @@ var readers = map[string]struct {
 			s.id, s.cwd = d.ID, d.Cwd
 		case "session_info":
 			s.named = d.Name
-			s.hidden = s.hidden || strings.HasPrefix(s.named, "subagent-")
+			s.subagent = s.subagent || strings.HasPrefix(s.named, "subagent-")
+			s.hidden = s.hidden || s.subagent
 		case "message":
 			if d.Message.Role == "assistant" {
 				s.parts(d.Message.Content, "pi")
@@ -113,7 +118,12 @@ var readers = map[string]struct {
 		p := &d.Payload
 		if d.Type == "session_meta" && s.id == "" {
 			s.id, s.cwd, s.branch = p.ID, p.Cwd, p.Git.Branch
+			s.origin = originKey(p.Git.RepositoryURL)
 			src := string(p.Source)
+			if strings.HasPrefix(src, "{") {
+				var source struct{ Subagent json.RawMessage }
+				s.subagent = json.Unmarshal(p.Source, &source) == nil && len(source.Subagent) > 0 && string(source.Subagent) != "null"
+			}
 			s.hidden = strings.HasPrefix(src, "{") || src == `"exec"` || src == `"mcp"`
 		}
 		if d.Type == "response_item" && p.Type == "message" {
@@ -148,7 +158,10 @@ var spacedRecords = func() map[string][]string {
 
 func parse(agent, file string) (*parsed, error) {
 	rd, s := readers[agent], &parsed{}
-	return s, eachLine(file, func(line []byte) {
+	if agent == "claude" && strings.HasPrefix(filepath.Base(file), "agent-") {
+		s.subagent, s.hidden = true, true
+	}
+	err := eachLine(file, func(line []byte) {
 		if agent == "codex" && s.id != "" && len(line) < 128<<10 && bytes.Contains(line, []byte(`"function_call"`)) {
 			var c struct {
 				Type    string
@@ -172,9 +185,17 @@ func parse(agent, file string) (*parsed, error) {
 			}
 		}
 	})
+	if s.subagent && agent == "claude" {
+		s.id = strings.TrimSuffix(strings.TrimSuffix(filepath.Base(file), ".zst"), ".jsonl")
+	}
+	return s, err
 }
 
 func eachLine(file string, use func(line []byte)) error {
+	return readUntil(file, func(b []byte) bool { use(b); return false })
+}
+
+func readUntil(file string, done func(line []byte) bool) error {
 	f, err := os.Open(file)
 	if err != nil {
 		return err
@@ -194,7 +215,7 @@ func eachLine(file string, use func(line []byte)) error {
 		if err != nil && err != io.EOF {
 			return err
 		}
-		if use(line); err == io.EOF {
+		if done(line) || err == io.EOF {
 			return nil
 		}
 	}

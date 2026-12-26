@@ -128,7 +128,30 @@ resume -o <id>…                # 在新的终端窗口恢复
 
 每条结果有 `kind`（`session` 是会话，`worktree` 是还没有会话的工作树）、`id`、`agent`、`state`（`ready`、`running`、`dir_deleted`、`archived`）、`time`、`title`、`cwd`、`branch`、`file`、`excerpts`。正在执行命令的那个会话不会列出来，因为它总是包含刚搜过的词。
 
-内置的 [`resume-session`](skills/resume-session/SKILL.md) skill 会教 agent 走完这个流程：
+### 项目回顾与 JSON 稳定契约
+
+```bash
+resume --json project:. 'date:<7d' --limit 20 --offset 0 --metadata-only
+resume --json "project:$PWD" agent:codex,pi --all --metadata-only
+resume --json project:. --include-subagents SQLite
+resume --show ID --json --role user
+resume --show ID --json --context 3 SQLite
+```
+
+把 `project:.` 或 `project:<路径>` 作为独立参数放在 `--` 之前。它在排名前筛选，可与日期、agent、分支和关键词组合。共用 Git 公共目录的工作树、规范化后 origin 相同的 clone 会归入同一项目。SSH 和 HTTPS 地址可互相匹配。项目标识会去掉远程地址中的登录信息、查询参数和片段。仅路径相似或共享提交不足以认定归属。
+
+首次索引或 hook 会把会话归属记入 `~/.local/share/resume/notes.db`。Codex 还可提供 `repository_url`。已记录的工作树删除后仍能查到历史会话，原路径被其他仓库复用时保留原归属。证据不足的旧会话会被排除，可用 `dir:` 按目录子串扩大搜索范围。找到历史记录后，能否重建工作树还取决于分支或提交记录。
+
+- 上述字段名和类型保持兼容，忽略新增字段。`excerpts` 是字符串数组，其余字段是字符串，`time` 为 RFC 3339，未记录的分支等用空串。每条结果最多两段摘录，每段正文最多 160 字符。只用筛选条件时摘录通常为空数组。
+- 项目命中另有 `project_evidence`，值为 `git_common_dir`、`origin` 或 `recorded_session`。`--include-subagents` 额外列出可识别的 Claude Code、Codex、Pi 子会话，标记为 `subagent: true`。查看详情时也要加这个选项。子会话按需单独建索引，仅供查证。
+- 这些扩展查询只列会话，跳过 Jev。`--metadata-only` 省略 `excerpts` 和可能引用首条输入的 `title`。路径和分支名仍可能敏感。`--all` 返回完整数组。`--limit N` 接受正整数，返回 `{"total":45,"items":[…]}`，可加从零开始的 `--offset M`。翻页期间保持查询、时间范围和索引不变，候选集变化后从头查询。
+- Claude Code、Codex 和 Pi 支持 `--show ID --json`，按原文顺序返回消息数组。每条含字符串 `role`、`text`、`file`、可选时间字符串 `time` 和从 1 开始的整数行号 `line`。正文上限 2000 字符，截断时有 `truncated: true`。先按 `--role user|assistant|tool` 筛选，再取最后 50 条。提供短语时取首次字面命中及前后各 `--context N` 条（0 到 20，默认 0），未命中返回 `[]`。工具输出需显式加 `--include-tools`。
+
+**隐私提醒** 远程 agent 生成回顾时可能将内容发给模型服务商，分享前请在本机检查路径、消息和工具输出并脱敏。agent 会自行核对 Git、PR 和 issue，按主题列出进展和会话 ID，方便查证和恢复。
+
+在当前编程助手中说「recall 本项目最近一周」或「tldr」可看一到三句进展，说「recap」可按主题查看依据和下一步。Skill 在授权范围内优先用当前宿主的轻量模型起草一次。例如，在 Pi 回顾 Claude Code 的历史时只使用 Pi。主会话核对来源并附上会话 ID。额外调用可能计费。没有合适的模型或权限时，主会话直接整理。普通搜索和恢复跳过摘要。
+
+用以下命令安装或查看内置的 [`resume-context`](skills/resume-context/SKILL.md) skill。
 
 ```bash
 npx skills add ZephyrDeng/resume             # Claude Code、Codex 等
@@ -136,7 +159,7 @@ pi install git:github.com/ZephyrDeng/resume  # pi：skill 加下面的 hook
 resume --skill                               # 或打印出来，自己放到需要的位置
 ```
 
-skill 没有叫 `resume`，因为同名 skill 会顶掉 Claude Code 自带的 `/resume`。
+装好后可以说「用 resume-context 回顾本项目最近一周的进展」。这个名称也保留了 Claude Code 自带的 `/resume` 命令。
 
 ## 恢复时做什么
 
@@ -226,7 +249,7 @@ pi --list-models                              # 也可将 haiku 换成 pi:提供
 2. 其余按相关度（BM25）排，正文切成约 600 字一段来打分。几乎没出现过的词会当成拼写错误，换成最接近的词（差一个字母；8 个字母以上可以差两个）。
 3. 只有一个词时没有相关度可比，字面命中的按最近活动排。
 
-选择器里凡是按最近活动排的地方，都先列当前项目的会话：刚打开时的列表，以及命中程度相同的结果。别处命中更准的仍然在前，BM25 的顺序不变。同一个仓库和它的全部工作树（包括已删的）算一个项目；不在 Git 仓库里时，当前目录和它下面算一个项目。在家目录打开时只按最近活动排。`--json` 和重定向的输出不看当前目录，需要时用 `dir:` 筛选。
+选择器里凡是按最近活动排的地方，都先列当前项目的会话：刚打开时的列表，以及命中程度相同的结果。别处命中更准的仍然在前，BM25 的顺序不变。同一个仓库和它的全部工作树（包括已删的）算一个项目；不在 Git 仓库里时，当前目录和它下面算一个项目。在家目录打开时只按最近活动排。`--json` 和重定向的输出不看当前目录，用 `dir:` 按路径筛选，或用 `--json project:.` 按 Git 项目筛选。
 
 ### 可选：Jev 重排
 
@@ -239,7 +262,7 @@ export RESUME_JEV_MODEL=jev-latest              # 默认值
 export RESUME_JEV_DELAY=300ms                   # 默认值；可写 1s 这样的时间，或 manual
 ```
 
-选择器先显示本地结果，停止打字达到 `RESUME_JEV_DELAY` 后由 Jev 重排。继续打字、移动光标或勾选会取消这次重排，所以挑选时列表不会变动。设为 `manual` 时只在按 Ctrl-R 后重排。`--json` 和重定向输出每次都会用它。
+选择器先显示本地结果，停止打字达到 `RESUME_JEV_DELAY` 后由 Jev 重排。继续打字、移动光标或勾选会取消这次重排，所以挑选时列表不会变动。设为 `manual` 时只在按 Ctrl-R 后重排。普通 `--json` 和重定向输出在多词查询时会用它。上面的扩展 JSON 模式只查本机。
 
 请求由系统自带的 `curl` 发出。只有一个词时不调用，按 Ctrl-R 除外。报错或超过 3 秒就沿用本地排序，并说明原因。
 

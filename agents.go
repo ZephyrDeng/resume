@@ -32,7 +32,7 @@ type session struct {
 	calls, toolMatch                    string
 	file, id, agent, cwd, branch, title string
 	t                                   int64
-	yolo                                bool
+	yolo, subagent                      bool
 	prompts, replies                    string // 各自用空行隔开
 	turns                               []byte // 发言顺序：每条是「长度<<1 | 是不是你说的」，变长整数
 }

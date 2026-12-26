@@ -24,6 +24,8 @@ func completion(shell []string) error {
 		{"*--saved save *", top[strings.Index(top, "agent:"):]}, {"*--saved edit *", top[strings.Index(top, "agent:"):]},
 		{"*--saved run*", "--json"}, {"*--saved*", "list save edit delete run"},
 		{"*--completion*", "bash zsh fish"}, {"*--images*", "--json --ocr --similar --session --describe --semantic --refresh"},
+		{"*--role", "user assistant tool"}, {"*--show*", "--json --role --context --include-tools --include-subagents"},
+		{"*--json*", top + " project:. --metadata-only --all --limit --offset --include-subagents"},
 		{"*--update*", "check rollback"}, {"*", top},
 	}
 	var b strings.Builder

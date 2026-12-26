@@ -25,21 +25,30 @@ func git(repo string, args ...string) (stdout, stderr string, err error) {
 
 var linkedTree = regexp.MustCompile(`(?m)^gitdir: (.*)/\.git/worktrees/`)
 
-// 从目录往上找 .git，得到检出目录和它的主仓；linked worktree 的 .git 是文件，指回主仓
-func checkout(dir string) (root, repo string) {
+func gitRoot(dir string) (string, bool) {
 	for d := dir; len(d) > 1; d = filepath.Dir(d) {
 		st, err := os.Stat(d + "/.git")
-		if err != nil {
-			continue
+		if err == nil {
+			return d, st.IsDir()
 		}
-		if st.IsDir() {
-			return d, d
+		if !os.IsNotExist(err) {
+			break
 		}
+	}
+	return "", false
+}
+
+// 从目录往上找 .git，得到检出目录和它的主仓；linked worktree 的 .git 是文件，指回主仓
+func checkout(dir string) (root, repo string) {
+	d, isDir := gitRoot(dir)
+	if isDir {
+		return d, d
+	}
+	if d != "" {
 		b, _ := os.ReadFile(d + "/.git")
 		if m := linkedTree.FindSubmatch(b); m != nil {
 			return d, string(m[1])
 		}
-		return "", ""
 	}
 	return "", ""
 }

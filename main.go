@@ -26,6 +26,8 @@ date:today  yesterday  week  month  <2d  >1w（单位 m h d w mo y）
 
 给 agent 和脚本用，不会打开选择器：
 resume --json [关键词…]   前 20 条结果，输出 JSON 数组；没有结果是 []
+resume --json [project:<目录>] [--all | --limit N [--offset M]] [--metadata-only] [--include-subagents]
+resume --show <id> --json [--role user|assistant|tool] [--context 0..20 关键词] [--include-tools] [--include-subagents]
 resume --show <id> [关键词…]  一个会话的目录、分支、恢复方式、命中原文、最近几句
 resume --rename [apply|new|watch]  默认预览 Rex，apply --rename-only 只改名，--terminal 指定终端
 resume --rename --help    模型补名（--model haiku 或 pi:提供方/模型ID）、终端、迁移和清理选项
@@ -38,7 +40,7 @@ resume --skill            打印内置的 agent skill（SKILL.md）
 选择器中 Ctrl-Y 开启联想，↑↓ 选择，Tab 接受，Esc 取消。普通 Tab 多选。
 输出被重定向时直接打印前 20 条；要搜以 - 开头的词，前面加 --`
 
-//go:embed skills/resume-session/SKILL.md
+//go:embed skills/resume-context/SKILL.md
 var skill string
 
 func main() {
@@ -63,6 +65,11 @@ func cli(args []string) error {
 		case "--completion":
 			return completion(args[1:])
 		}
+	}
+	var opts jsonOptions
+	args, err := opts.parse(args)
+	if err != nil {
+		return err
 	}
 	cmd, words := "", []string{}
 	for i, a := range args {
@@ -101,15 +108,22 @@ func cli(args []string) error {
 		hook()            // 记录失败不能影响 agent
 		fmt.Println("{}") // agy 要求 stdout 是 JSON
 		return nil
-	case "-o", "--show":
-		if len(words) == 0 {
-			return errors.New("缺少会话 id")
-		}
 	}
-	backgroundUpdate()
+	if (cmd == "-o" || cmd == "--show" || opts.show) && len(words) == 0 {
+		return errors.New("缺少会话 id")
+	}
+	if opts.window > 0 && len(words) < 2 {
+		return errors.New("--context 需要关键词")
+	}
+	if !opts.custom() {
+		backgroundUpdate()
+	}
 	x, err := openIndex()
 	if err != nil {
 		return err
+	}
+	if opts.custom() {
+		return opts.run(x, words)
 	}
 	q := strings.Join(words, " ")
 	if cmd == "" && term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd())) {
@@ -156,7 +170,8 @@ func cli(args []string) error {
 		}
 		return err
 	}
-	return list(r.found, parseQuery(q, time.Now()).text, live, cmd == "--json")
+	query := parseQuery(q, time.Now())
+	return list(r.found, query.text, live, cmd == "--json", opts)
 }
 
 func openAll(x *index, ids []string, live map[string]running, inWindow bool) error {
@@ -172,46 +187,21 @@ func openAll(x *index, ids []string, live map[string]running, inWindow bool) err
 	return nil
 }
 
-// --json 的一条结果，字段名是对外约定
-type item struct {
-	Kind     string   `json:"kind"` // session，或没有会话的 worktree
-	ID       string   `json:"id"`
-	Agent    string   `json:"agent"`
-	State    string   `json:"state"`
-	Time     string   `json:"time"`
-	Title    string   `json:"title"`
-	Cwd      string   `json:"cwd"`
-	Branch   string   `json:"branch"`
-	File     string   `json:"file"`
-	Excerpts []string `json:"excerpts"`
-}
-
-func list(found []*session, q string, live map[string]running, asJSON bool) error {
+func list(found []*session, q string, live map[string]running, asJSON bool, opts jsonOptions) error {
 	found = slices.DeleteFunc(found, func(s *session) bool { return self(s.id, live) })
 	if len(found) == 0 && !asJSON {
 		fmt.Println("没有匹配的会话")
 		os.Exit(1)
 	}
-	if jevWorthwhile(q) {
+	if !opts.custom() && jevWorthwhile(q) {
 		if err := rerank(context.Background(), q, found); err != nil {
 			fmt.Fprintf(os.Stderr, "Jev 不可用，按本地排序：%v\n", err)
 		}
 	}
-	found = found[:min(len(found), 20)]
 	if asJSON {
-		items := []item{} // 没有结果时输出 []，不是 null
-		for _, s := range found {
-			kind, file := "session", s.file
-			if s.agent == "shell" {
-				kind, file = "worktree", ""
-			}
-			items = append(items, item{kind, s.id, s.agent, state(s, live), time.UnixMilli(s.t).Format(time.RFC3339), s.title, s.cwd, s.branch, file,
-				append([]string{}, excerpts(s, q, 2)...)})
-		}
-		out := json.NewEncoder(os.Stdout)
-		out.SetEscapeHTML(false)
-		return out.Encode(items)
+		return opts.write(found, q, live)
 	}
+	found = found[:min(len(found), 20)]
 	for _, s := range found {
 		fmt.Println(line(s, live))
 		if s.id == s.cwd {
@@ -282,4 +272,10 @@ func hook() {
 	}
 	defer notes.Close()
 	notes.Exec(putNote, id, cwd, repo, branch, sha, time.Now().UnixMilli())
+	agent := "pi"
+	if d.SessionID == "" {
+		agent = "agy"
+	}
+	p := identify(repo + "/.git")
+	notes.Exec(putProject, agent, id, p.common, p.origin)
 }

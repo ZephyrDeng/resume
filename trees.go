@@ -27,13 +27,16 @@ func openNotes() (*sql.DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err = db.Exec("CREATE TABLE IF NOT EXISTS n(id TEXT PRIMARY KEY, cwd TEXT, repo TEXT, branch TEXT, sha TEXT, t INTEGER)"); err != nil {
+	if _, err = db.Exec(`
+  CREATE TABLE IF NOT EXISTS n(id TEXT PRIMARY KEY, cwd TEXT, repo TEXT, branch TEXT, sha TEXT, t INTEGER);
+  CREATE TABLE IF NOT EXISTS projects(agent TEXT, id TEXT, common TEXT, origin TEXT, PRIMARY KEY(agent,id)) WITHOUT ROWID`); err != nil {
 		db.Close()
 		return nil, err
 	}
 	return db, nil
 }
 
+const putProject = "INSERT OR IGNORE INTO projects VALUES(?,?,?,?)"
 const putNote = "INSERT OR REPLACE INTO n VALUES(?,?,?,?,?,?)"
 
 // 一个检出目录：主仓，或 git worktree
@@ -180,5 +183,5 @@ func (x *index) withIdle(c *checkouts) *index {
 		return x
 	}
 	s, _ := parseSegment("", out.Bytes())
-	return &index{x.manifest, append(slices.Clone(x.segs), s)}
+	return &index{x.manifest, x.dir, append(slices.Clone(x.segs), s)}
 }
