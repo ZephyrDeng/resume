@@ -25,8 +25,11 @@ func completion(shell []string) error {
 		{"*--saved run*", "--json"}, {"*--saved*", "list save edit delete run"},
 		{"*--completion*", "bash zsh fish"}, {"*--images*", "--json --ocr --similar --session --describe --semantic --refresh"},
 		{"*--role", "user assistant tool"}, {"*--show*", "--json --role --context --include-tools --include-subagents"},
+		{"*onboard* --set", "rank=local rank=manual rank=auto suggest=local suggest=gemma4 suggest=jev archive=off recap=install recap=shared recap=claude recap=agy pi=install agy=install"},
+		{"*onboard --json", "--set"}, {"*onboard --set *", "--json"},
 		{"*--json*", top + " project:. --metadata-only --all --limit --offset --include-subagents"},
-		{"*--update*", "check rollback"}, {"*", top},
+		{"*--update*", "check rollback"},
+		{"*onboard", "--set --week --json --help"}, {"*", top + " onboard"},
 	}
 	var b strings.Builder
 	switch shell[0] {

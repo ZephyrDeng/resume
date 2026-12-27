@@ -18,6 +18,10 @@ import (
 
 const usage = `resume [关键词…]          找会话；匹配标题、路径、分支、对话正文，记错或拼错个别词也能找到
 resume -o <id>…           在新窗口恢复，id 可只写前几位
+resume onboard            查看和修改设置；搜索同名词用 resume -- onboard
+resume onboard --json     读取功能状态和可用设置，供助手使用
+resume onboard --week     在本机列出当前 Git 项目近 7 天的会话
+resume onboard --set 选项=值   用 resume onboard --help 查看可选项
 
 关键词里可以写筛选条件：
 agent:claude,codex  -agent:pi      dir:backend,!test  branch:feat,!wip
@@ -51,12 +55,18 @@ func main() {
 }
 
 func cli(args []string) error {
+	if len(args) > 0 && args[0] == "onboard" && (len(args) == 1 || args[1] == "--set" || args[1] == "--help" || args[1] == "--week" || args[1] == "--json") {
+		return onboard(args[1:])
+	}
 	if len(args) > 0 && args[0] == "--rename" {
 		return organize(args[1:])
 	}
 	if len(args) > 0 {
 		switch args[0] {
 		case "--images":
+			if err := loadSettings(); err != nil {
+				return err
+			}
 			return imageCommand(args[1:])
 		case "--update":
 			return update(args[1:])
@@ -114,6 +124,9 @@ func cli(args []string) error {
 	}
 	if opts.window > 0 && len(words) < 2 {
 		return errors.New("--context 需要关键词")
+	}
+	if err := loadSettings(); err != nil {
+		return err
 	}
 	if !opts.custom() {
 		backgroundUpdate()

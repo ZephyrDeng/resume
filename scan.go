@@ -130,7 +130,7 @@ func parallel(n int, do func(i int)) {
 	wg.Wait()
 }
 
-var archive = strings.TrimRight(os.Getenv("RESUME_ARCHIVE"), "/") // 可选：移走的老会话所在目录
+var archive string // 可选：移走的老会话所在目录
 
 func inArchive(file string) bool { return archive != "" && strings.HasPrefix(file, archive+"/") }
 

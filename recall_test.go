@@ -343,6 +343,8 @@ func TestRecallSummaryInBundledSkill(t *testing.T) {
 		steps []string
 	}{
 		{"short and expanded requests", []string{"recall", "TL;DR", "recap", "下一步"}},
+		{"scope before search", []string{"用户点名", "对话主线", "插入任务", "当前目录兜底", "答偏", "跨目录", "project:."}},
+		{"evidence limits", []string{"已实现", "已发布", "线上验证", "验收标准"}},
 		{"host capabilities", []string{"Claude Code", "Pi", "Antigravity", "Codex", "其他宿主", "历史会话的 agent"}},
 		{"isolated summary", []string{"当前 harness", "小模型", "最多调用一次", "脱敏", "不继承", "禁用工具"}},
 		{"grounding and fallback", []string{"来源编号", "会话 ID", "无结果", "不可用", "当前会话直接"}},

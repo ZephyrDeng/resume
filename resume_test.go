@@ -608,6 +608,61 @@ func Test列表不含正在调用它的会话(t *testing.T) {
 	w.equal(len(w.json("画架构图")), 1)
 }
 
+func TestOnboard交互选择返回和退出(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.env = append(w.env, "RESUME_JEV_URL=https://private.example", "RESUME_JEV_KEY=private-key")
+	const start = until + "resume · 找回对话，接着聊"
+	out := w.pick("onboard", start, "3\r", until+"回车保持原样", "\x1b", "100ms", "q")
+	file := w.home + "/.config/resume/settings.json"
+	if exists(file) || !strings.Contains(out, "\x1b[?1049l") {
+		t.Fatal("取消应恢复终端并跳过写入")
+	}
+	out = w.pick("onboard", start, "3\r", until+"回车保持原样", "\x1b[A\r", until+"已保存：搜索排序", "4\r3\r", until+"已保存：输入联想", "q")
+	_, summary, ok := strings.Cut(out, "\x1b[?1049l")
+	if !ok || strings.Contains(out, "private") {
+		t.Fatal("应恢复终端并隐藏私密设置")
+	}
+	w.match(summary, "搜索排序：Jev · 按 Ctrl-R 排序")
+	w.match(w.run("onboard").stdout, "输入联想：Jev")
+	var cfg settings
+	if readJSON(file, &cfg) != nil || cfg != (settings{Rank: "manual", Suggest: "jev"}) {
+		t.Fatal("只应保存选择，环境里的地址和密钥应留在环境里")
+	}
+	if st, err := os.Stat(file); err != nil || st.Mode().Perm() != 0600 {
+		t.Fatal("设置文件权限应为 0600")
+	}
+	if exists(w.home + "/.cache/resume") {
+		t.Fatal("onboard should skip indexing")
+	}
+}
+
+func TestOnboard(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.match(w.run("--help").stdout, "resume onboard")
+	w.match(w.run("--skill").stdout, "resume onboard")
+	r := w.run("onboard")
+	w.equal(r.code, 0)
+	w.match(r.stdout, "搜索排序：仅本机")
+	w.match(r.stdout, askRecap)
+	w.env = append(w.env, "RESUME_SUGGEST=jev")
+	w.match(w.run("onboard").stdout, "Jev 未启用，使用本地联想")
+	w.env = append(w.env, "RESUME_JEV_URL=https://private.example", "RESUME_JEV_KEY=private-key", "RESUME_JEV_MODEL=private-model")
+	r = w.run("onboard")
+	w.equal(r.code, 0)
+	w.match(r.stdout, "搜索排序：Jev · 自动排序")
+	if strings.Contains(r.stdout+r.stderr, "private") {
+		t.Fatal("onboard printed private settings")
+	}
+	if _, err := os.Stat(w.home + "/.cache/resume"); !os.IsNotExist(err) {
+		t.Fatal("onboard should skip indexing")
+	}
+	w.claude(7, w.repo, "onboard", "main", "default", "cli")
+	w.match(w.run("--", "onboard").stdout, id(7))
+	w.match(w.run("--json", "onboard").stdout, id(7))
+}
+
 func TestShow和内置skill(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)

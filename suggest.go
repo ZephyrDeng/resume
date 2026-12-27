@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"os"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -14,6 +13,8 @@ import (
 	"time"
 	"unicode"
 )
+
+var suggestMode string
 
 // Ctrl-Y explicitly opens completion mode. Until then Tab always marks,
 // even while a model is enabled. Only this mode reads the favorites file.
@@ -36,7 +37,10 @@ func (u *ui) startSuggestions() {
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &completions{query: string(u.input), cancel: cancel, status: "查找中"}
 	u.suggest = s
-	x := u.raw
+	x, model := u.raw, suggestMode
+	if u.guide != nil && model == "jev" {
+		model = "local"
+	}
 	go func() {
 		local := localSuggestions(ctx, x, s.query)
 		publish := func(options []string, status string) {
@@ -51,7 +55,6 @@ func (u *ui) startSuggestions() {
 			}:
 			}
 		}
-		model := os.Getenv("RESUME_SUGGEST")
 		if len(local) == 0 {
 			publish(nil, "没有本地建议")
 		} else {

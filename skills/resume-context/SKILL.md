@@ -1,9 +1,29 @@
 ---
 name: resume-context
-description: 用 resume CLI 找回本机过去的 Claude Code / Codex / pi / Antigravity（agy）/ Cursor / Copilot 等 14 种编程 agent 的会话，说明当时做了什么，或在原来的工作树里重新打开。用户说「找一下之前那个会话」「上次做 X 的 session」「恢复那个 worktree」「接着之前的聊」，或需要回顾项目进展（recall、TL;DR、recap）、从历史对话里查当时的结论时使用。也用于预览、执行或持续监听本机 Rex 窗口命名与项目归并，以及创建具名窗口。也可搜索工具调用和附件，按分支筛选，重跑用户收藏，或只改终端标题。Find or reopen local coding sessions and organize terminal titles.
+description: 用户说「resume onboard」、问首次使用或按用途配置 resume 时提供引导。用 resume CLI 找回本机过去的 Claude Code / Codex / pi / Antigravity（agy）/ Cursor / Copilot 等 14 种编程 agent 的会话，说明当时做了什么，或在原来的工作树里重新打开。用户说「找一下之前那个会话」「上次做 X 的 session」「恢复那个 worktree」「接着之前的聊」，或需要回顾项目进展（recall、TL;DR、recap）、从历史对话里查当时的结论时使用。也用于预览、执行或持续监听本机 Rex 窗口命名与项目归并，以及创建具名窗口。也可搜索工具调用和附件，按分支筛选，重跑用户收藏，或只改终端标题。Find or reopen local coding sessions and organize terminal titles.
 ---
 
 # resume-context
+
+## 首次使用与配置（resume onboard）
+
+先看这台电脑已经能做什么，再帮用户补齐需要的设置。沿用对话里的目标和偏好。
+
+1. 用 `command -v resume` 和 `resume --help` 核对版本。帮助列出 `resume onboard --json` 时，直接运行它读取状态。仅列出 `resume onboard` 时用 `resume onboard </dev/null`。更早的版本会把 onboard 当搜索词，按下表判断。缺少程序时见「安装检查」。
+2. 用 `features.<功能>.code` 判断状态，按 `skills` 确认当前助手的回顾技能。只说「onboard」时，先说现在能做什么，再给一个下一步。用 `state`、`next` 的内容解释，只展示相关功能，省去 JSON 和整张配置表。已知的助手、终端、服务地址和安装状态直接沿用。已有目标时只处理相关项。只问影响结果且确实缺少的信息，例如归档放在哪。
+3. 按 `features.<功能>.set` 选可用设置值；缺失时查看 `resume onboard --help`，留意环境变量和前置条件。用户明确选定且已授权后执行，例如 `resume onboard --set suggest=local --json`。回顾技能按宿主选 `recap=shared`（Codex、Pi）、`recap=claude` 或 `recap=agy`。旧版按帮助支持的选项执行。开启自动记录、联网发送会话或可能计费时，说明影响并确认授权。密钥由用户在本机交互界面填写，跳过聊天收集、命令行传参和读取设置文件。
+4. 用写入返回的 JSON 核对 `saved` 偏好和 `features` 当前状态。用 `features.suggest.effective` 看当前联想来源，`fallback=local` 表示暂用本地历史和收藏。Ollama 离线时用 `features.suggest.ollama_installation` 判断下一步。检测到 `cli` 或 `app` 时引导启动。`not_found` 表示 PATH 和常用应用目录未检测到安装，自定义路径可能漏检。确认缺少模型后再提示下载。用户启动 Ollama 或下载模型后，重跑 `resume onboard --json` 检查。旧版写完再运行 `resume onboard </dev/null`。告诉用户改了什么和下一步。区分「已保存」「当前生效」「实际调用通过」。默认跳过真实历史搜索和联网测试。
+
+| 什么时候 | 需要什么 |
+|---|---|
+| 搜会话、查看详情、在原目录继续 | 装好 CLI 就能搜；恢复时需要对应的 agent。可先试 `RESUME_JEV_URL= resume --json 登录 白屏`。 |
+| 让助手做 recall / recap | 加载本 skill 即可，由当前宿主总结。Jev 只参与搜索排序和可选联想。 |
+| 本地排序难找准 | 选择可信的 Jev 服务，设置 `RESUME_JEV_URL`（根地址）、按需设置 `RESUME_JEV_KEY` 和 `RESUME_JEV_MODEL`。搜索词和会话摘录可能外发并计费。新版 `resume onboard --set rank=manual` 只在按 Ctrl-R 时发送排序请求，脚本搜索只用本机排序。单独设 `RESUME_JEV_DELAY=manual` 只控制选择器，普通多词搜索仍可能外发。 |
+| 想改善 Ctrl-Y 联想 | 默认本地。可设 `RESUME_SUGGEST=gemma4`（本机 Ollama 的 `gemma4:e4b`）或 `jev`（需 Jev，可能外发输入并计费）。Ollama 未连接或缺少模型时，说明首选项和当前可用的本地联想。 |
+| Pi / agy 需记录新会话的分支 | Pi 安装本仓库的包（见「安装与更新」）；agy 在 SessionStart 和 Stop 配置 `resume --hook`。 |
+| 找迁走的历史或整理窗口 | 归档根目录含 `MANIFEST.tsv` 时设 `RESUME_ARCHIVE`；整理窗口见「终端改名」，先预览。 |
+
+## 安装检查
 
 先确认 `command -v resume` 有输出。没有就说明要装到 `~/.local/bin/resume`，用户同意后运行下面的命令；用户已经要求安装时直接运行：
 
@@ -60,9 +80,30 @@ resume --json agent:codex dir:wiki 'date:<7d' 登录   # 筛选条件；< 和 > 
 
 用户说 `recall`、`tldr` 或「上次做到哪了」时，默认给 **TL;DR**，用一到三句交代进展、阻塞和下一步。说 `recap`、问决策经过或要求展开时，按主题列出状态、依据和下一步。只找会话、查 ID 或打开窗口时跳过摘要。
 
-1. 先用 `resume --help` 检查版本。支持 `project:` 时，在目标仓库运行 `RESUME_JEV_URL= resume --json project:. 'date:<7d' --metadata-only --limit 20 --offset 0`。按用户要求改时间，按 `total` 翻页。非 Git 目录用 `dir:` 并核对 `cwd`。缺少项目证据的旧会话可能遗漏。无结果时说明查过的范围，跳过模型调用。旧版先确认可读取原文，再用 `RESUME_JEV_URL= resume --json dir:目录名 'date:<7d'` 和 `resume --show ID`，注明目录子串和前 20 条的限制，跳过扩展选项。
-2. 读取原文前提醒用户，路径、标题、摘录和工具结果可能含敏感信息，远程处理会把内容发给模型服务商。只读取允许使用的必要片段，先在本机筛选和脱敏。历史来源为 Claude Code、Codex 或 Pi 时，用 `resume --show ID --json --role user` 核对请求，用 `resume --show ID --json --context 3 关键词` 核对决策。其他来源用 `resume --show ID 关键词`。仅查委派记录时在列表和详情加 `--include-subagents`。
-3. 用 `git status -sb`、`git log -5 --oneline` 核对工作树和提交。按需用自己的工具查关联 PR 和 issue，例如 `gh pr view 号`、`gh issue view 号`。区分历史建议、已落地的改动和未核实的说法。给每条证据分配来源编号（如 S1），在主会话保留编号到会话 ID、消息行号或 PR 的映射。
+#### 先定回顾对象，再检索
+
+`resume context` 是调用方式，`recap` 决定详略。按以下顺序选对象：
+
+1. **用户点名**的任务、项目、会话或刚才给出的选项（如 `recap 1`）。说「这段对话」时直接用当前上下文。
+2. **对话主线**。单说 `recap` 时沿用正在讨论的任务。「先帮我……」通常是插入任务，处理完接回原主线。例如「查导入进度 → 先配置搜索 → resume context recap」回顾导入进度。
+3. **当前目录兜底**。对话缺少任务线索时，才默认回顾当前项目。
+
+多个对象都合理时，先用一句话让用户选。用户指出答偏时，重新判断对象，确认范围后再补查。已有会话 ID 和证据优先复用。
+
+#### 按范围取证
+
+查历史前用 `resume --help` 确认支持的选项。读取标题、摘录、原文或工具结果前提醒用户：这些内容和路径可能含敏感信息，远程处理会把内容发给模型服务商。只读取允许使用的必要片段，先在本机筛选和脱敏。
+
+默认近 7 天，用户指定的时间优先。按对象选一个入口：
+
+- **指定会话**：直接用下面的 `--show` 核对。
+- **具体任务**：跨目录搜 2–4 个任务关键词，例如 `RESUME_JEV_URL= resume --json 'date:<7d' 导入 进度 --metadata-only --limit 20 --offset 0`。只在用户限定项目时追加 `project:<目录>`。按请求内容筛选命中，同仓库也可能有无关任务。
+- **整个项目**：在目标仓库运行 `RESUME_JEV_URL= resume --json project:. 'date:<7d' --metadata-only --limit 20 --offset 0`。非 Git 目录用 `dir:` 并核对 `cwd`。缺少项目证据的旧会话可能遗漏。
+
+1. 列表按 `total` 翻页。旧版先确认可读取原文，再用 `RESUME_JEV_URL= resume --json` 加任务关键词或 `dir:目录名`，保留时间筛选，注明目录子串和前 20 条的限制。无结果时说明查过的范围，跳过模型调用。
+2. 支持结构化详情且历史来源为 Claude Code、Codex 或 Pi 时，用 `resume --show ID --json --role user` 核对请求，用 `resume --show ID --json --context 3 关键词` 核对决策。其他情况用 `resume --show ID 关键词`。仅查委派记录时在列表和详情加 `--include-subagents`。
+3. 仅对相关结论补证：代码进度在对应仓库用 `git status -sb`、`git log -5 --oneline` 核对，按需查关联 PR 和 issue（如 `gh pr view 号`、`gh issue view 号`）。给每条证据分配来源编号（如 S1），在主会话保留编号到会话 ID、消息行号或 PR 的映射。
+4. 按证据区分计划、已实现、已发布和线上验证。给出整体完成度前核对目标总量和验收标准；只查到部分结果时，写明已核实的范围和待验项。
 
 #### 用当前 harness 的小模型起草
 

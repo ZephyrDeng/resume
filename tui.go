@@ -34,6 +34,8 @@ type group struct {
 }
 
 type ui struct {
+	guide   *query // onboard: local sessions only, optionally scoped to the project week
+	back    string
 	suggest *completions
 	scr     *screen
 	post    chan func()
@@ -91,28 +93,48 @@ func pick(x *index, q string) error {
 	if err != nil {
 		return err
 	}
+	u := scr.picker(q)
+	err = u.run(x)
+	scr.close()
+	if err != nil {
+		return err
+	}
+	return u.resumePicked()
+}
+
+func (scr *screen) picker(q string) *ui {
 	u := &ui{theme: terminalTheme(), scr: scr, post: make(chan func(), 64), input: []rune(q), cur: len([]rune(q)), limit: 200,
 		marked: map[string]*session{}, notes: map[string]string{}, present: map[string]bool{}, stop: func() {}}
 	if wd, err := os.Getwd(); err == nil {
 		u.project = projectAt(wd)
 	}
-	u.startIcons()
-	err = u.run(x)
-	u.closeSuggestions()
-	u.stop()
-	scr.close()
-	if err != nil {
-		return err
-	}
+	return u
+}
+
+func (u *ui) resumePicked() error {
 	for _, s := range u.picked {
-		if err = resume(u.x, s, u.live, u.inWindow || len(u.picked) > 1); err != nil {
+		if err := resume(u.x, s, u.live, u.inWindow || len(u.picked) > 1); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (u *ui) run(x *index) (err error) {
+func (u *ui) run(x *index) error {
+	defer u.closeSuggestions()
+	defer func() { u.stop() }()
+	if u.guide != nil {
+		// The guide has refreshed its snapshot. Finish reads before settings can change.
+		if u.x == nil {
+			u.ascii = true
+			u.live = liveSessions(x.newest)
+			u.adopt(x, nil)
+			u.search()
+		}
+		u.draw()
+		return u.interact()
+	}
+	u.startIcons()
 	u.adopt(x, nil)
 	u.search()
 	u.draw()
@@ -165,6 +187,10 @@ func (u *ui) run(x *index) (err error) {
 			}
 		}
 	}()
+	return u.interact()
+}
+
+func (u *ui) interact() error {
 	for !u.done {
 		select {
 		case e := <-u.scr.events:
@@ -279,6 +305,9 @@ func (u *ui) search() {
 		kept = u.keyAt(u.sel)
 	}
 	q := u.query()
+	if u.guide != nil {
+		q.rules = append(q.rules, u.guide.rules...)
+	}
 	if u.in != nil {
 		in := u.in
 		q.rules = append(q.rules, func(s *segment, i int) bool { return u.groupOf(text(s.field(i, fCwd))) == in })
@@ -286,7 +315,11 @@ func (u *ui) search() {
 	u.groups = nil
 	if u.view == 0 {
 		q.project = u.project
-		found, ids := u.x.search(q, u.limit), []string{}
+		limit := u.limit
+		if u.week() {
+			limit = 20
+		}
+		found, ids := u.x.search(q, limit), []string{}
 		for _, s := range found {
 			ids = append(ids, s.id)
 		}
@@ -295,7 +328,7 @@ func (u *ui) search() {
 		}
 		u.stop()
 		u.found, u.local, u.note = found, ids, ""
-		if u.in == nil {
+		if u.in == nil && u.guide == nil {
 			u.rerankLater(q.text)
 		}
 	} else if q.text == "" && len(q.rules) == 0 {
@@ -407,7 +440,12 @@ func (u *ui) show(view int, in *group) {
 	u.edited()
 }
 
+func (u *ui) week() bool { return u.guide != nil && len(u.guide.rules) > 0 }
+
 func (u *ui) key(e event) {
+	if u.guide != nil && (e.key == "ctrl-t" || e.key == "ctrl-r") {
+		return
+	}
 	if u.suggestionKey(e.key) {
 		return
 	}
@@ -451,6 +489,10 @@ func (u *ui) key(e event) {
 		u.cur = max(0, u.cur-1)
 	case "right", "ctrl-f":
 		u.cur = min(len(u.input), u.cur+1)
+	case "ctrl-s":
+		if u.week() {
+			u.back, u.done = e.key, true
+		}
 	case "alt-left", "alt-b", "ctrl-left":
 		u.cur = word()
 	case "home", "ctrl-a":
@@ -523,7 +565,7 @@ func (u *ui) key(e event) {
 			}
 			return
 		}
-		u.done = true
+		u.back, u.done = e.key, true
 	case "ctrl-c", "ctrl-g", "ctrl-q", "quit":
 		u.done = true
 	case "background":
@@ -594,13 +636,21 @@ func (u *ui) only(name string) {
 	u.edited()
 }
 
-// 布局：顶部 3 行，底部 1 行；宽的时候预览在右边，窄的时候在下面
-const above = 3
+// In the guide, reserve a row for column names when there is room.
+func (u *ui) listStart() int {
+	if u.guide != nil && u.scr.h >= 14 && u.scr.w >= 40 {
+		return 4
+	}
+	return 3
+}
 
 func (u *ui) wide() bool { return u.scr.w >= 120 }
 
 func (u *ui) listHeight() int {
-	h := max(1, u.scr.h-above-1)
+	h := max(1, u.scr.h-u.listStart()-1)
+	if u.guide != nil && !u.wide() && h >= 6 {
+		return min(max(1, u.rows()), h*9/20)
+	}
 	if u.wide() || h < 12 {
 		return h
 	}
@@ -616,9 +666,9 @@ func (u *ui) listWidth() int {
 
 func (u *ui) previewAt() (x, y int) {
 	if u.wide() {
-		return u.listWidth(), above
+		return u.listWidth(), u.listStart()
 	}
-	return 0, above + u.listHeight()
+	return 0, u.listStart() + u.listHeight()
 }
 
 func (u *ui) draw() {
@@ -643,6 +693,21 @@ func (u *ui) draw() {
 	}
 	lines := make([]string, 0, h)
 	lines = append(lines, u.tabs(w), u.prompt(w), u.chips(w))
+	above := u.listStart()
+	if above > len(lines) {
+		r := u.cell()
+		agent, dir, where := sessionColumns(lw)
+		r.put(dim, "   会话", agent)
+		r.to(agent)
+		r.put(dim, "助手", agentWidth-1)
+		if where > 0 {
+			r.to(dir)
+			r.put(dim, "目录", 4)
+		}
+		r.to(lw - 5)
+		r.put(dim, "时间", 4)
+		lines = append(lines, r.String())
+	}
 	var side []string
 	if u.wide() {
 		side = u.preview(w-lw-3, h-above-1, terms)
@@ -663,7 +728,13 @@ func (u *ui) draw() {
 				u.groupRow(r, u.groups[n], n == u.sel, lw, terms)
 			}
 		} else if i == 0 && u.progress == "" {
-			r.put(dim, "  没有匹配的"+[]string{"会话", "工作树"}[u.view], lw)
+			empty := "  没有匹配的" + []string{"会话", "工作树"}[u.view]
+			if u.guide != nil && len(u.input) > 0 {
+				empty += "，试试更短的关键词"
+			} else if u.week() {
+				empty = "  近 7 天没有找到会话。按 Esc 返回，选 1 搜索所有项目。"
+			}
+			r.put(dim, empty, lw)
 		}
 		if u.wide() {
 			r.bg = ""
@@ -689,6 +760,23 @@ func (u *ui) draw() {
 
 func (u *ui) tabs(w int) string {
 	r := u.cell()
+	if u.guide != nil {
+		title := "本机搜索"
+		if u.week() {
+			title = "本项目近 7 天的会话 · 最多 20 条"
+		}
+		if len(u.found) > 0 {
+			title += fmt.Sprintf("  %d/%d", u.sel+1, len(u.found))
+		}
+		r.put("1;"+accent, title, w)
+		const hint = "   输入即筛选，回车恢复会话"
+		if u.note != "" {
+			r.put(dim, "  "+u.note, w-r.at)
+		} else if r.at+width(hint) <= w {
+			r.put("1", hint, w-r.at)
+		}
+		return r.String()
+	}
 	total := 0
 	for _, n := range u.counts {
 		total += n
@@ -728,6 +816,10 @@ func (u *ui) tabs(w int) string {
 func (u *ui) prompt(w int) string {
 	r := u.cell()
 	r.put("1;"+accent, "❯ ", 2)
+	if len(u.input) == 0 && u.guide != nil {
+		r.put(dim, "输入关键词，例如 登录 白屏", w-2)
+		return r.String()
+	}
 	if len(u.input) == 0 {
 		r.put(dim, "关键词，或 agent:claude  dir:目录  date:<7d", w-2)
 		return r.String()
@@ -755,6 +847,10 @@ func (u *ui) chips(w int) string {
 		r.put(dim, "  "+s.status+"  Esc 取消", w-r.at)
 		return r.String()
 	}
+	if u.week() {
+		r.put(accent, "浏览清单时，对话留在本机", w)
+		return r.String()
+	}
 	chip := func(name, label, color string) {
 		if r.at+width(label)+1 >= w {
 			return
@@ -767,6 +863,9 @@ func (u *ui) chips(w int) string {
 		r.icon(name, from+1)
 		u.targets = append(u.targets, target{from, r.at, 2, func() { u.only(name) }})
 	}
+	if u.guide != nil && w >= 48 {
+		r.put(dim, "Shift-Tab 切换助手  ", 20)
+	}
 	chip("", "全部", dim)
 	need := r.at
 	for _, a := range agents {
@@ -777,7 +876,7 @@ func (u *ui) chips(w int) string {
 	for _, a := range agents {
 		if n := u.counts[a.name]; n > 0 {
 			label := u.badge(a.name)
-			if need <= w {
+			if u.guide == nil && need <= w {
 				label += fmt.Sprintf(" %d", n)
 			}
 			chip(a.name, label, u.agentStyle(a.name))
@@ -810,6 +909,19 @@ func (u *ui) rowStyle(r *cells, selected bool) {
 }
 
 // 状态 标题 agent 工作树或目录 时间
+const agentWidth, timeWidth = 12, 10
+
+func sessionColumns(w int) (agent, dir, where int) {
+	where = 24
+	if w < 60 {
+		where = 0
+	} else if w < 90 {
+		where = 16
+	}
+	dir = w - timeWidth - 1 - where
+	return dir - agentWidth, dir, where
+}
+
 func (u *ui) sessionRow(r *cells, s *session, selected bool, w int, terms []string) {
 	u.rowStyle(r, selected)
 	for _, p := range s.near {
@@ -828,15 +940,8 @@ func (u *ui) sessionRow(r *cells, s *session, selected bool, w int, terms []stri
 	default:
 		r.put("", "  ", 2)
 	}
-	where, name := 24, 12
-	switch {
-	case w < 60:
-		where, name = 0, 12
-	case w < 90:
-		where, name = 16, 12
-	}
-	const ago = 10
-	title := w - r.at - name - where - ago - 1
+	agent, dir, where := sessionColumns(w)
+	title := agent - r.at
 	style := ""
 	if selected {
 		style = "1"
@@ -847,17 +952,17 @@ func (u *ui) sessionRow(r *cells, s *session, selected bool, w int, terms []stri
 	} else {
 		r.mark(style, hot, s.title, terms, title-1)
 	}
-	r.to(w - name - where - ago - 1)
+	r.to(agent)
 	if s.agent == "shell" {
-		r.put(dim, "工作树", name-1)
+		r.put(dim, "工作树", agentWidth-1)
 	} else {
 		r.agentColumn(s.agent)
 	}
-	if r.to(w - where - ago - 1); where > 0 {
+	if r.to(dir); where > 0 {
 		u.where(r, s.cwd, where-1, terms)
 	}
 	r.to(w - 1 - width(since(s.t)))
-	r.put(dim, since(s.t), ago)
+	r.put(dim, since(s.t), timeWidth)
 	r.to(w)
 }
 
@@ -942,8 +1047,14 @@ func since(ms int64) string {
 }
 
 func (u *ui) help(w int) string {
-	r := u.cell()
-	keys := [][2]string{{"回车", "恢复"}, {"^Y", "联想"}}
+	if u.guide != nil {
+		keys := [][2]string{{"Esc", "返回"}, {"↑↓", "预览"}, {"回车", "恢复会话"}}
+		if u.week() {
+			keys = append(keys, [2]string{"Ctrl-S", "设置助手总结"})
+		}
+		return u.keyHints(w, append(keys, [2]string{"Shift-↑↓", "滚动"}, [2]string{"Ctrl-Y", "联想"}))
+	}
+	keys := [][2]string{{"回车", "恢复"}, {"Esc", "退出"}, {"^Y", "联想"}}
 	if u.view == 1 {
 		keys[0][1] = "看里面的会话"
 	}
@@ -958,7 +1069,12 @@ func (u *ui) help(w int) string {
 	if jevURL != "" && u.view == 0 {
 		keys = append(keys, [2]string{"^R", "Jev 重排"})
 	}
-	keys = append(keys, [2]string{"⇧↑↓", "滚动预览"}, [2]string{"Esc", "退出"})
+	keys = append(keys, [2]string{"⇧↑↓", "滚动预览"})
+	return u.keyHints(w, keys)
+}
+
+func (u *ui) keyHints(w int, keys [][2]string) string {
+	r := u.cell()
 	for _, k := range keys {
 		if r.at+width(k[0]+k[1])+3 > w {
 			break
@@ -1036,7 +1152,13 @@ func (u *ui) preview(w, h int, terms []string) []string {
 	for _, m := range matches {
 		fuzzy = append(fuzzy, lower(m.word))
 	}
-	add("1", s.title, 3)
+	turns := s.lastTurns(12)
+	// A short exchange already shows the title and matches in context.
+	compact := u.guide != nil && len(turns) > 0 && len(turns) <= 2 &&
+		s.toolMatch == "" && len(s.prompts)+len(s.replies) <= 2*w && !strings.ContainsAny(s.prompts+s.replies, "\n")
+	if !compact || turns[0].text != s.title {
+		add("1", s.title, 3)
+	}
 	for _, m := range matches {
 		field("近似", m.typed+" → "+m.word, fuzzyStyle)
 	}
@@ -1045,11 +1167,17 @@ func (u *ui) preview(w, h int, terms []string) []string {
 	}
 	if s.agent == "shell" {
 		field("类型", "工作树，还没有会话。回车在里面打开 shell", green)
-	} else {
-		field("会话", u.badge(s.agent)+"  "+s.id, u.agentStyle(s.agent), s.agent)
 	}
-	field("目录", first(s.cwd, "未记录"), "")
-	field("分支", first(s.branch, "未记录"), "")
+	details := func() {
+		if s.agent != "shell" {
+			field("会话", u.badge(s.agent)+"  "+s.id, u.agentStyle(s.agent), s.agent)
+		}
+		field("目录", first(s.cwd, "未记录"), "")
+		field("分支", first(s.branch, "未记录"), "")
+	}
+	if u.guide == nil {
+		details()
+	}
 	if note := u.status(s); note != "" {
 		style := dim
 		if _, ok := u.live[s.id]; ok {
@@ -1059,18 +1187,24 @@ func (u *ui) preview(w, h int, terms []string) []string {
 		}
 		field("状态", note, style)
 	}
-	if hits := excerpts(s, strings.Join(slices.Concat(terms, fuzzy), " "), 4); len(hits) > 0 {
+	if hits := excerpts(s, strings.Join(slices.Concat(terms, fuzzy), " "), 4); !compact && len(hits) > 0 {
 		rule("命中")
 		for _, e := range hits {
 			add("", e, 4)
 		}
 	}
-	if len(s.turns) > 0 {
-		rule("最近的对话")
-		for _, t := range s.lastTurns(12) {
+	if len(turns) > 0 {
+		if !compact {
+			rule("最近的对话")
+		}
+		for _, t := range turns {
 			name, style, limit := u.badge(s.agent), u.agentStyle(s.agent), 12
 			if t.mine {
 				name, style, limit = "你", accent, 6
+			}
+			if compact {
+				add("", name+"："+t.text, limit)
+				continue
 			}
 			r := u.side()
 			r.put("1;"+style, name, w)
@@ -1087,6 +1221,9 @@ func (u *ui) preview(w, h int, terms []string) []string {
 			}
 			out = append(out, "")
 		}
+	}
+	if u.guide != nil {
+		details()
 	}
 	return u.window(out, h)
 }
@@ -1131,7 +1268,7 @@ func (s *session) lastTurns(n int) (out []turn) {
 
 // 目录已删的会话要跑 git 才知道能不能重建，放到后台算
 func (u *ui) status(s *session) string {
-	if _, ok := u.live[s.id]; ok || u.here(s.cwd) && !s.archived() || s.agent == "shell" {
+	if _, ok := u.live[s.id]; u.guide != nil || ok || u.here(s.cwd) && !s.archived() || s.agent == "shell" {
 		note, _ := status(u.x, s, u.live)
 		return note
 	}

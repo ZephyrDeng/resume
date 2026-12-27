@@ -19,10 +19,9 @@ import (
 // 每次发出 40 段脱敏后的会话摘录，约 9000 token；失败时调用方沿用本地排序。
 
 var (
-	jevURL   = strings.TrimRight(os.Getenv("RESUME_JEV_URL"), "/") // 不设就不联网，对话内容不出本机
-	jevKey   = os.Getenv("RESUME_JEV_KEY")
-	jevModel = envOr("RESUME_JEV_MODEL", "jev-latest")
-	jevDelay = envOr("RESUME_JEV_DELAY", "300ms") // 选择器里停顿多久自动重排；manual 表示只在按 Ctrl-R 时
+	jevURL, jevKey, jevDelay string
+	jevManualOnly            bool
+	jevModel                 = envOr("RESUME_JEV_MODEL", "jev-latest")
 )
 
 const (
@@ -34,7 +33,9 @@ const (
 type obj = map[string]any
 
 // 单个词分不出主次，只有多个词才值得自动调用
-func jevWorthwhile(q string) bool { return jevURL != "" && len(strings.Fields(q)) > 1 }
+func jevWorthwhile(q string) bool {
+	return !jevManualOnly && jevURL != "" && len(strings.Fields(q)) > 1
+}
 
 func rerank(ctx context.Context, q string, list []*session) error {
 	top := list[:min(len(list), jevCandidates)]

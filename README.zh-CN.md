@@ -5,11 +5,24 @@
 按关键词找回本机编程 agent 的历史会话，并回到原来的 git 工作树继续；工作树删了也能重建。支持 Claude Code、Codex、Cursor、Copilot 等 14 种 agent。
 
 ```bash
+resume onboard         # 交互式配置引导
 resume                 # 最近的会话
 resume 登录页 白屏      # 匹配标题、路径、分支和对话正文
 ```
 
-在终端里会打开选择器，回车就在当前终端恢复。agent 和脚本用 `--json`，不会遇到选择器。
+打开 `resume onboard` 就能看到这台电脑上哪些功能已经能用。用 ↑↓ 或数字定位，回车进入，Esc 返回。归档、分支和窗口管理在「更多设置」里。在「找回会话」按回车直接打开本机搜索。按 → 看其他找法，选好示例后按回车搜索，或按 C 退出并把命令留在终端。修改设置时，选好后按回车保存，Esc 返回或退出。搜索同名关键词用 `resume -- onboard`。
+
+选了本机 Ollama 后，面板会检查本机服务和模型列表。模型用不了时，仍可用历史和收藏联想。在「输入联想」按 R 可重新检查。启用 Jev 后，可在「搜索排序」里选「测试 Jev 排序」，按回车发送两段虚构对话，可能收费。
+
+自己查近 7 天的会话清单，在项目的 Git 仓库里运行 `resume onboard --week`，或选中「回顾项目」按回车。只在本机查找，最多列出最近 20 条的时间、助手和标题。想让助手总结进展，在「回顾项目」或清单中按 Ctrl-S，查看各助手的安装状态。按 Esc 回到原清单，保留关键词和选中位置。默认只看本机清单。选中未安装的助手，按回车安装回顾技能。Codex 和 Pi 使用 `~/.agents/skills`，Claude Code 默认使用 `~/.claude/skills`，agy 使用 `~/.gemini/config/skills`。在项目目录重开助手，问「帮我回顾这个项目最近 7 天的进展和下一步」。Pi 和 agy 的分支记录也能单独开启。已有的技能和分支记录会保留。
+
+搜索排序、输入联想和归档目录存在 `~/.config/resume/settings.json`（权限 `0600`）。在界面里填的 Jev 密钥会以明文保存在这个文件里。终端提供的服务地址和密钥配套使用，留在环境变量里。选「只在本机搜」会停用 Jev。单次本地搜索用 `RESUME_JEV_URL= resume 登录 白屏`。
+
+对助手说「resume onboard」，它会先查当前设置，再按你的目标补齐缺少的部分。搜索和近 7 天清单都能按 Esc 返回上一级。普通文本状态用 `resume onboard </dev/null`。
+
+助手和脚本用 `resume onboard --json` 只读检查。按 `features.<功能>.code` 判断状态，`state` 和 `next` 给人看，`set` 列出可选的设置值。`commands.check` 和 `commands.set` 提供检查和写入的参数列表，写入时将 `<value>` 替换成所选值。用 `skills` 看哪个助手找到了回顾技能。获得授权后，例如用 `resume onboard --set suggest=local --json` 保存并读回结果。`saved` 只列已保存的排序和联想偏好，当前状态以 `features` 为准。`features.suggest.effective` 表示考虑回退后的联想来源，模型能否生成建议还需实际调用。检查会跳过会话、索引和远程请求。首选 Ollama 时会查询本机模型列表。`features.suggest.ollama_cli_found` 表示能否在 PATH 中找到命令，`ollama_installation` 区分命令行程序（`cli`）、macOS 常用应用目录中的应用（`app`）和未检测到安装（`not_found`）。自定义安装位置可能漏检。
+
+普通搜索在终端里会打开选择器，回车就在当前终端恢复。agent 和脚本用 `--json`，不会遇到选择器。
 
 - 单个二进制，没有后台服务，不用装别的，支持 macOS 和 Linux。
 - [同机基准](docs/validation.md)覆盖 19,195 个会话，包含索引检查和进程启动。
@@ -262,7 +275,7 @@ export RESUME_JEV_MODEL=jev-latest              # 默认值
 export RESUME_JEV_DELAY=300ms                   # 默认值；可写 1s 这样的时间，或 manual
 ```
 
-选择器先显示本地结果，停止打字达到 `RESUME_JEV_DELAY` 后由 Jev 重排。继续打字、移动光标或勾选会取消这次重排，所以挑选时列表不会变动。设为 `manual` 时只在按 Ctrl-R 后重排。普通 `--json` 和重定向输出在多词查询时会用它。上面的扩展 JSON 模式只查本机。
+选择器先显示本地结果，停止打字达到 `RESUME_JEV_DELAY` 后由 Jev 重排。继续打字、移动光标或勾选会取消这次重排，所以挑选时列表不会变动。在 `resume onboard` 选「按 Ctrl-R 才联网排序（Jev）」后，只有按下 Ctrl-R 才发送排序请求，脚本也只用本机排序。单独设置 `RESUME_JEV_DELAY=manual` 只控制选择器，普通 `--json` 和重定向输出仍可能自动重排。上面的扩展 JSON 模式只查本机。
 
 请求由系统自带的 `curl` 发出。只有一个词时不调用，按 Ctrl-R 除外。报错或超过 3 秒就沿用本地排序，并说明原因。
 

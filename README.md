@@ -5,11 +5,24 @@
 Find any past coding-agent session on your machine by keyword, and continue it in its original git worktree, even if that worktree has been deleted. Works with 14 agents, including Claude Code, Codex, Cursor and Copilot.
 
 ```bash
+resume onboard              # interactive setup guide
 resume                      # recent sessions
 resume login blank screen   # matches titles, paths, branches and the conversation itself
 ```
 
-In a terminal this opens a picker: Enter resumes the session right there. Agents and scripts use `--json` and never see the picker.
+Open `resume onboard` to see what’s ready on this computer. Use ↑/↓ or a number to highlight a row, then Enter to open it. Archive, branch and window options are under More settings. On the search row, press Enter to open local search. Press → to browse examples, then Enter to search or C to exit with the command in your terminal. For settings, select an option and press Enter to save. Esc goes back or exits. To search for the word itself, use `resume -- onboard`.
+
+With Ollama selected, the panel checks the local service and model list. Press R on the suggestions row to recheck. History and favorites still work when the model is unavailable. With Jev enabled, you can choose the ranking test and press Enter to send two fictional examples. This request may incur a charge.
+
+To list the last week of sessions, run `resume onboard --week` in the project's Git repository or press Enter on the project recap row. This local search lists the time, agent and title of up to 20 sessions. For a summary, press Ctrl-S on the project recap row or anywhere in the project list. Esc returns to the same search and selection. The default option only lists local sessions. Select an agent and press Enter to install the skill if needed. Codex and Pi use `~/.agents/skills`, Claude Code defaults to `~/.claude/skills`, and agy uses `~/.gemini/config/skills`. Restart the agent in your project and say “recap this project.” You can also turn on branch tracking for Pi and agy separately. Existing skills and hooks are preserved.
+
+Ranking, suggestions and the archive directory are saved in `~/.config/resume/settings.json` (mode `0600`). A Jev key entered here is stored in plain text. A service URL and key supplied by your shell stay together in the environment. Local-only ranking disables Jev. For a single local search, use `RESUME_JEV_URL= resume login blank`.
+
+Ask your agent “resume onboard” to check your setup. In the interactive guide, Esc returns from search or the project list to the previous screen. For plain text use `resume onboard </dev/null`.
+
+Agents and scripts can inspect `resume onboard --json` without reading sessions, indexing, or calling a remote service. With Ollama selected, `features.suggest.ollama_cli_found` reports whether the command is on PATH. `ollama_installation` reports `cli`, `app` (a standard macOS Applications folder), or `not_found`. Custom installations may be missed. The service check reads the local model list. Branch on `features.<id>.code`, show `state` and `next` to people, and use `set` for available settings. `commands.check` and `commands.set` provide argument lists; replace `<value>` with the selected setting. Check `skills` for each agent. With approval, `resume onboard --set suggest=local --json` saves and returns the updated status. `saved` contains only the saved ranking and suggestion preferences; `features` describes current behavior. For suggestions, `features.suggest.effective` gives the active source after any fallback. This check does not run the model.
+
+In a terminal a regular search opens a picker: Enter resumes the session right there. Agents and scripts use `--json` and never see the picker.
 
 - One binary, no services, nothing else to install. macOS and Linux.
 - [Paired benchmarks](docs/validation.md) cover 19,195 sessions, including process startup and checking for new sessions.
@@ -263,7 +276,7 @@ export RESUME_JEV_MODEL=jev-latest              # default
 export RESUME_JEV_DELAY=300ms                   # default; any duration such as 1s, or manual
 ```
 
-In the picker, local results show up at once and Jev reorders them after you stop typing for `RESUME_JEV_DELAY`. Typing, moving the cursor or marking a session cancels it, so the list never changes while you are choosing. With `manual` it runs only on Ctrl-R. Ordinary `--json` and piped searches use it for multi-word queries. The extended JSON modes above stay local.
+In the picker, local results show up at once and Jev reorders them after you stop typing for `RESUME_JEV_DELAY`. Typing, moving the cursor or marking a session cancels it, so the list never changes while you are choosing. Choosing `rank=manual` in `resume onboard` limits Jev ranking to Ctrl-R and keeps scripted searches local. Setting `RESUME_JEV_DELAY=manual` alone only affects the picker; ordinary `--json` and piped searches may still use Jev for multi-word queries. The extended JSON modes above stay local.
 
 Requests go through the system's `curl`. Single-word searches skip it, except on Ctrl-R. If it fails or takes over 3 seconds, you get the local order and the reason.
 
