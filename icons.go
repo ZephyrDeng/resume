@@ -13,19 +13,37 @@ var agentPNGs embed.FS
 
 const kittyQuery = "\x1b_Gi=5471,a=q,t=d,f=24,s=1,v=1;AAAA\x1b\\"
 
-func (u *ui) startIcons() {
-	if u.ascii || u.mono || os.Getenv("TMUX") != "" || os.Getenv("STY") != "" {
+func (s *screen) startIcons() {
+	if s.ascii || s.mono || os.Getenv("TMUX") != "" || os.Getenv("STY") != "" {
 		return
 	}
 	app := strings.ToLower(os.Getenv("TERM_PROGRAM"))
 	switch {
 	case app == "iterm.app", app == "wezterm", os.Getenv("WEZTERM_EXECUTABLE") != "":
-		u.icons = agentIcons(nil)
+		s.icons = agentIcons(nil)
 	case app == "rex", app == "ghostty", os.Getenv("KITTY_WINDOW_ID") != "", os.Getenv("TERM") == "xterm-kitty":
 		// 等终端肯定答复后再发 PNG，不阻塞首屏。
-		u.scr.queryIcons = true
+		s.queryIcons = true
 		os.Stdout.WriteString(kittyQuery)
 	}
+}
+
+// 终端的回复可能在切换页面之后才到，整个屏幕共用一次检测结果。
+func (s *screen) terminalReply(e event) bool {
+	switch e.key {
+	case "background":
+		s.light = isLight(e.text)
+	case "kitty":
+		if s.queryIcons {
+			s.queryIcons, s.kitty = false, true
+			var upload strings.Builder
+			s.icons = agentIcons(&upload)
+			os.Stdout.WriteString(upload.String())
+		}
+	default:
+		return false
+	}
+	return true
 }
 
 // Kitty 只上传一次，重画时按 ID 放置。iTerm2 的图片跟随单元格。

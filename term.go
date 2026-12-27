@@ -25,6 +25,7 @@ type event struct {
 }
 
 type screen struct {
+	theme
 	queryIcons, kitty bool
 	w, h              int
 	last              []string
@@ -38,11 +39,12 @@ func openScreen() (*screen, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &screen{old: old, events: make(chan event, 256), resize: make(chan os.Signal, 1)}
+	s := &screen{theme: terminalTheme(), old: old, events: make(chan event, 256), resize: make(chan os.Signal, 1)}
 	signal.Notify(s.resize, syscall.SIGWINCH, syscall.SIGTERM, syscall.SIGHUP)
 	// 备用屏幕、关掉自动换行、括号粘贴、鼠标；最后问一句背景色，好决定用深色还是浅色
 	os.Stdout.WriteString("\x1b[?1049h\x1b[?7l\x1b[?2004h\x1b[?1000h\x1b[?1006h\x1b]11;?\x1b\\")
 	s.size()
+	s.startIcons()
 	go s.read()
 	return s, nil
 }

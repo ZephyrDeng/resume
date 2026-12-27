@@ -47,7 +47,6 @@ func (c setupChoice) current() bool {
 
 func (s *screen) setup(cfg settings) (summary string, picker *ui, err error) {
 	var x *index
-	theme := terminalTheme()
 	rows := cfg.setupRows(true)
 	const common = 4
 	more := setupRow{"more", "", "更多设置", "归档会话、记录分支、整理窗口", "想查移动硬盘里的旧会话、记住代码分支，或整理终端窗口？回车展开。", nil}
@@ -101,7 +100,7 @@ loop:
 				}
 			}
 			for _, r := range menu {
-				label := r.name + strings.Repeat(" ", max(1, 12-width(r.name))) + r.state
+				label := r.name + strings.Repeat(" ", max(1, 12-width(r.name)-width(s.agentMark(r.id)))) + r.state
 				labels = append(labels, label)
 			}
 		} else if len(row.choices) == 0 {
@@ -193,7 +192,7 @@ loop:
 				continue
 			}
 			for _, part := range wrap(msg, s.w, 3) {
-				line := cells{theme: theme}
+				line := s.cell()
 				line.put("1;"+accent, part, s.w)
 				lines = append(lines, line.String())
 			}
@@ -218,8 +217,22 @@ loop:
 			if i == selected {
 				style, prefix = "1;7;"+accent, "> "
 			}
-			line := cells{theme: theme}
-			line.put(style, fmt.Sprintf("%s%d. %s", prefix, i+1, labels[i]), s.w)
+			line := s.cell()
+			line.put(style, fmt.Sprintf("%s%d. ", prefix, i+1), s.w)
+			var ids []string
+			if choice < 0 {
+				ids = []string{menu[i].id}
+			} else if len(row.choices) > 0 {
+				ids = row.choices[i].agents
+			}
+			for _, id := range ids {
+				if mark := s.agentMark(id); mark != "" {
+					col := line.at
+					line.put(style, mark, s.w-col)
+					line.icon(id, col)
+				}
+			}
+			line.put(style, labels[i], s.w-line.at)
 			lines = append(lines, line.String())
 		}
 		if len(lines)+len(info) < s.h {
@@ -234,6 +247,9 @@ loop:
 			}
 			s.size()
 		case e := <-s.events:
+			if s.terminalReply(e) {
+				continue
+			}
 			if keep && e.key == "enter" {
 				e.key = "esc"
 			}
@@ -375,9 +391,6 @@ loop:
 					}
 				}
 				continue
-			case "background":
-				theme.light = isLight(e.text)
-				continue
 			default:
 				continue
 			}
@@ -496,6 +509,9 @@ func (s *screen) setupInput(prompt string, secret bool) (string, error) {
 			}
 			s.size()
 		case e := <-s.events:
+			if s.terminalReply(e) {
+				continue
+			}
 			switch e.key {
 			case "quit", "ctrl-c", "ctrl-d":
 				return "", errSetupQuit

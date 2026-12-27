@@ -29,23 +29,23 @@ func terminalTheme() theme {
 	low := !strings.Contains(term, "256") && os.Getenv("COLORTERM") == "" && !strings.Contains(term, "direct")
 	return theme{mono: plain || low, ascii: os.Getenv("RESUME_ASCII") == "1" || term == "dumb" || os.Getenv("LANG") == "C"}
 }
-func (t theme) badge(name string) string {
+func (t theme) badge(name string) string { return t.agentMark(name) + name }
+
+func (t theme) agentMark(name string) string {
 	if t.icons[name] != "" {
-		return "   " + name
+		return "   "
 	}
-	b, ok := badges[name]
-	if !ok {
-		return name
-	}
+	b := badges[name]
 	mark := b.glyph
 	if t.ascii {
 		mark = b.plain
 	}
 	if mark == "" {
-		return name
+		return ""
 	}
-	return mark + " " + name
+	return mark + " "
 }
+
 func (t theme) agentStyle(name string) string {
 	if a := agentOf(name); a != nil {
 		color := int(a.color)
@@ -94,4 +94,4 @@ func (t theme) style(style string) string {
 	}
 	return style
 }
-func (u *ui) cell() *cells { return &cells{theme: u.theme} }
+func (s *screen) cell() *cells { return &cells{theme: s.theme} }

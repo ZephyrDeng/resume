@@ -37,12 +37,12 @@ type ui struct {
 	guide   *query // onboard: local sessions only, optionally scoped to the project week
 	back    string
 	suggest *completions
-	scr     *screen
-	post    chan func()
-	raw     *index // 磁盘上的索引
-	x       *index // 加上没有会话的工作树
-	trees   *checkouts
-	live    map[string]running
+	*screen
+	post  chan func()
+	raw   *index // 磁盘上的索引
+	x     *index // 加上没有会话的工作树
+	trees *checkouts
+	live  map[string]running
 
 	input []rune
 	cur   int
@@ -66,7 +66,6 @@ type ui struct {
 	marked  map[string]*session
 	scroll  int // 预览往下滚了几行
 
-	theme
 	progress string
 	note     string
 	stop     context.CancelFunc // 取消等待中的重排
@@ -103,7 +102,7 @@ func pick(x *index, q string) error {
 }
 
 func (scr *screen) picker(q string) *ui {
-	u := &ui{theme: terminalTheme(), scr: scr, post: make(chan func(), 64), input: []rune(q), cur: len([]rune(q)), limit: 200,
+	u := &ui{screen: scr, post: make(chan func(), 64), input: []rune(q), cur: len([]rune(q)), limit: 200,
 		marked: map[string]*session{}, notes: map[string]string{}, present: map[string]bool{}, stop: func() {}}
 	if wd, err := os.Getwd(); err == nil {
 		u.project = projectAt(wd)
@@ -123,21 +122,18 @@ func (u *ui) resumePicked() error {
 func (u *ui) run(x *index) error {
 	defer u.closeSuggestions()
 	defer func() { u.stop() }()
-	if u.guide != nil {
-		// The guide has refreshed its snapshot. Finish reads before settings can change.
-		if u.x == nil {
-			u.ascii = true
+	if u.x == nil {
+		if u.guide != nil {
+			// The guide uses a refreshed snapshot and can return to the same selection.
 			u.live = liveSessions(x.newest)
-			u.adopt(x, nil)
-			u.search()
 		}
-		u.draw()
+		u.adopt(x, nil)
+		u.search()
+	}
+	u.draw()
+	if u.guide != nil {
 		return u.interact()
 	}
-	u.startIcons()
-	u.adopt(x, nil)
-	u.search()
-	u.draw()
 	go func() { // 列表不等这些，做完再补上
 		live := liveSessions(x.newest)
 		u.post <- func() { u.live = live }
@@ -193,19 +189,19 @@ func (u *ui) run(x *index) error {
 func (u *ui) interact() error {
 	for !u.done {
 		select {
-		case e := <-u.scr.events:
+		case e := <-u.events:
 			u.key(e)
 		case f := <-u.post:
 			f()
-		case sig := <-u.scr.resize:
+		case sig := <-u.resize:
 			if sig != syscall.SIGWINCH {
 				return errors.New("终端已关闭")
 			}
-			u.scr.size()
+			u.size()
 		}
 		for more := true; more && !u.done; { // 攒着的一起处理，只搜一次、画一次
 			select {
-			case e := <-u.scr.events:
+			case e := <-u.events:
 				u.key(e)
 			case f := <-u.post:
 				f()
@@ -446,7 +442,7 @@ func (u *ui) key(e event) {
 	if u.guide != nil && (e.key == "ctrl-t" || e.key == "ctrl-r") {
 		return
 	}
-	if u.suggestionKey(e.key) {
+	if u.terminalReply(e) || u.suggestionKey(e.key) {
 		return
 	}
 	word := func() int { // 光标前一个词的开头
@@ -568,15 +564,6 @@ func (u *ui) key(e event) {
 		u.back, u.done = e.key, true
 	case "ctrl-c", "ctrl-g", "ctrl-q", "quit":
 		u.done = true
-	case "background":
-		u.light = isLight(e.text)
-	case "kitty":
-		if u.scr.queryIcons {
-			u.scr.queryIcons, u.scr.kitty = false, true
-			var upload strings.Builder
-			u.icons = agentIcons(&upload)
-			os.Stdout.WriteString(upload.String())
-		}
 	}
 }
 
@@ -638,16 +625,16 @@ func (u *ui) only(name string) {
 
 // In the guide, reserve a row for column names when there is room.
 func (u *ui) listStart() int {
-	if u.guide != nil && u.scr.h >= 14 && u.scr.w >= 40 {
+	if u.guide != nil && u.h >= 14 && u.w >= 40 {
 		return 4
 	}
 	return 3
 }
 
-func (u *ui) wide() bool { return u.scr.w >= 120 }
+func (u *ui) wide() bool { return u.w >= 120 }
 
 func (u *ui) listHeight() int {
-	h := max(1, u.scr.h-u.listStart()-1)
+	h := max(1, u.h-u.listStart()-1)
 	if u.guide != nil && !u.wide() && h >= 6 {
 		return min(max(1, u.rows()), h*9/20)
 	}
@@ -659,9 +646,9 @@ func (u *ui) listHeight() int {
 
 func (u *ui) listWidth() int {
 	if u.wide() {
-		return u.scr.w * 11 / 20
+		return u.w * 11 / 20
 	}
-	return u.scr.w
+	return u.w
 }
 
 func (u *ui) previewAt() (x, y int) {
@@ -673,7 +660,7 @@ func (u *ui) previewAt() (x, y int) {
 
 func (u *ui) draw() {
 	u.targets = nil
-	w, h, lw, lh := u.scr.w, u.scr.h, u.listWidth(), u.listHeight()
+	w, h, lw, lh := u.w, u.h, u.listWidth(), u.listHeight()
 	if u.sel < u.top {
 		u.top = u.sel
 	} else if u.sel >= u.top+lh {
@@ -755,7 +742,7 @@ func (u *ui) draw() {
 		lines = append(lines, "")
 	}
 	lines = append(lines[:h-1], u.help(w))
-	u.scr.draw(lines, min(w-1, 2+width(string(u.input[:u.cur]))), 1)
+	u.screen.draw(lines, min(w-1, 2+width(string(u.input[:u.cur]))), 1)
 }
 
 func (u *ui) tabs(w int) string {
@@ -1090,11 +1077,14 @@ func (u *ui) preview(w, h int, terms []string) []string {
 		return nil
 	}
 	var out, fuzzy []string
-	add := func(style, s string, limit int) {
-		for _, l := range wrap(s, w, limit) {
+	add := func(style, s string, limit int, agent ...string) {
+		for i, l := range wrap(s, w, limit) {
 			r := u.side()
 			r.fuzzy = fuzzy
 			r.mark(style, hot, l, terms, w)
+			if i == 0 && len(agent) > 0 {
+				r.icon(agent[0], 0)
+			}
 			out = append(out, r.String())
 		}
 	}
@@ -1198,19 +1188,19 @@ func (u *ui) preview(w, h int, terms []string) []string {
 			rule("最近的对话")
 		}
 		for _, t := range turns {
-			name, style, limit := u.badge(s.agent), u.agentStyle(s.agent), 12
+			agent := s.agent
+			name, style, limit := u.badge(agent), u.agentStyle(agent), 12
 			if t.mine {
+				agent = ""
 				name, style, limit = "你", accent, 6
 			}
 			if compact {
-				add("", name+"："+t.text, limit)
+				add("", name+"："+t.text, limit, agent)
 				continue
 			}
 			r := u.side()
 			r.put("1;"+style, name, w)
-			if !t.mine {
-				r.icon(s.agent, 0)
-			}
+			r.icon(agent, 0)
 			out = append(out, r.String())
 			cut := wrap(strings.TrimSpace(t.text), w, limit+1)
 			for i, l := range cut[:min(len(cut), limit)] {

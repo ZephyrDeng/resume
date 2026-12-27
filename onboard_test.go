@@ -108,8 +108,8 @@ func TestOnboard直接搜索与项目清单(t *testing.T) {
 		"\x1b[C排查本周\x1b[D\x1b[B", until+"2/2", "\x13", until+"Esc 返回原清单", "\x1b", "100ms",
 		"位置", until+"排查本位置周", "\x1b", "100ms", "q")
 	_, back, ok := strings.Cut(out, "Esc 返回原清单")
-	if !ok || !strings.Contains(back, "2/2") || !strings.Contains(back, "排查本周退款") || strings.Contains(out, "⡯⢣") {
-		t.Fatal("返回清单应保留筛选、选中项和光标，使用可读的助手名")
+	if !ok || !strings.Contains(back, "2/2") || !strings.Contains(back, "排查本周退款") {
+		t.Fatal("返回清单应保留筛选、选中项和光标")
 	}
 	out = w.pick("onboard", until+"回车打开本机搜索", "2\r排查本周\x1b[B", until+"2/2",
 		"\x13\r", "100ms", "\x13", "2\r", until+"已安装。按 Q", "\x1b", "100ms", "\x13", until+"Codex 或 Pi · 已安装", "2\r", "100ms", "\x1b", "100ms", "q")
@@ -123,15 +123,59 @@ func TestOnboard直接搜索与项目清单(t *testing.T) {
 	w.equal(calls.Load(), int32(0))
 }
 
+func TestOnboardAgentIcons(t *testing.T) {
+	w := newWorld(t)
+	w.dir = w.repo
+	w.conversation(7, w.repo, "图标测试", time.Hour)
+	w.env = append(w.env, "LANG=zh_CN.UTF-8", "TERM_PROGRAM=rex", "TMUX=", "STY=", "WEZTERM_EXECUTABLE=", "RESUME_ASCII=0")
+	const ack = "\x1b_Gi=5471;OK\x1b\\"
+	out := w.pick("onboard", until+"回车打开本机搜索", ack, "\r", until+"图标测试", "\x1b", "100ms",
+		"2\r", until+"本项目近 7 天", "\x13", until+"为哪个助手设置总结功能", "\x1b", "100ms", "\x1b", "100ms", "q")
+	if strings.Count(out, kittyQuery) != 1 || strings.Count(out, "\x1b_Ga=t,") != len(agents) {
+		t.Fatal("同一终端只应检测和上传一次图标")
+	}
+	search, week, _ := strings.Cut(out, "本项目近 7 天")
+	week, settings, _ := strings.Cut(week, "为哪个助手设置总结功能")
+	settings, back, _ := strings.Cut(settings, "本项目近 7 天")
+	for name, page := range map[string]string{"搜索": search, "清单": week, "总结设置": settings, "返回清单": back} {
+		if !strings.Contains(page, "\x1b_Ga=p,") {
+			t.Errorf("%s缺少图标", name)
+		}
+	}
+	w.env = append(w.env, "TERM_PROGRAM=iTerm.app")
+	out = w.pick("onboard", until+"回车打开本机搜索", "2\x13", until+"Codex 或 Pi", "q")
+	inline := agentIcons(nil)
+	for _, id := range []string{"codex", "pi", "claude", "agy"} {
+		if !strings.Contains(out, inline[id]) {
+			t.Errorf("总结设置缺少 %s 内联图标", id)
+		}
+	}
+	w.env = append(w.env, "TERM_PROGRAM=rex", "TMUX=test")
+	out = w.pick("onboard", until+"回车打开本机搜索", "\r", until+"图标测试", "\x1b", "100ms", "q")
+	if strings.Contains(out, "\x1b_G") || !strings.Contains(out, (theme{}).badge("pi")) {
+		t.Fatal("纯文字终端应使用普通搜索的标记")
+	}
+	w.env = append(w.env, "RESUME_ASCII=1", "TMUX=")
+	out = w.pick("onboard", until+"回车打开本机搜索", "2\r", until+"图标测试", "\x13", until+"Codex 或 Pi", "q")
+	if strings.Contains(out, "\x1b_G") || strings.Contains(out, "⡯⢣") {
+		t.Fatal("ASCII 模式应只显示文字")
+	}
+}
+
 func TestOnboard窄屏预览(t *testing.T) {
 	p := parsed{prompts: []string{"登录白屏"}, replies: []string{"已修复"}, mine: []bool{true, false}}
 	s := &session{agent: "pi", cwd: ".", title: p.prompts[0], prompts: p.prompts[0], replies: p.replies[0], turns: p.turns()}
-	u := ui{scr: &screen{w: 54, h: 12}, guide: &query{}, found: []*session{s, s}, counts: map[string]int{"pi": 3}, present: map[string]bool{}}
+	u := ui{screen: &screen{w: 54, h: 12}, guide: &query{}, found: []*session{s, s}, counts: map[string]int{"pi": 3}, present: map[string]bool{}}
 	if !strings.Contains(u.tabs(54), "输入即筛选，回车恢复会话") || !strings.Contains(u.tabs(54), "本机搜索  1/2") || strings.Contains(u.chips(54), "pi 3") {
 		t.Fatal("应显示筛选结果数")
 	}
 	_, y := u.previewAt()
-	preview := strings.Join(u.preview(52, u.scr.h-y-2, []string{"登录"}), "\n")
+	u.icons = map[string]string{"pi": "pi-icon"}
+	lines := u.preview(52, u.h-y-2, []string{"登录"})
+	if len(lines) < 2 || strings.Contains(lines[0], "pi-icon") || !strings.Contains(lines[1], "pi-icon") {
+		t.Fatal("对话中的图标应在助手回复旁")
+	}
+	preview := strings.Join(lines, "\n")
 	if strings.Count(preview, "登录") != 1 || !strings.Contains(preview, "已修复") {
 		t.Fatal(preview)
 	}

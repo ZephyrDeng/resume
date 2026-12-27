@@ -103,7 +103,7 @@ func TestAgentPNGs(t *testing.T) {
 }
 
 func TestNarrowIconFilters(t *testing.T) {
-	u := ui{theme: theme{icons: agentIcons(nil)}, counts: map[string]int{"claude": 88, "codex": 99}}
+	u := ui{screen: &screen{theme: theme{icons: agentIcons(nil)}}, counts: map[string]int{"claude": 88, "codex": 99}}
 	line := u.chips(27)
 	if len(u.targets) != 3 || u.targets[2].x1 != 27 || strings.Count(line, "File=inline=1") != 2 {
 		t.Fatal("filters should keep both icons and click targets without counts")

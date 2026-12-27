@@ -2,7 +2,9 @@
 
 The picker pairs each agent identifier with a two-cell PNG in the filter bar, session list and preview. The 14 PNGs are bundled unchanged from [fast-resume 2.17.0](https://github.com/angristan/fast-resume/tree/b7a17413e210824c32f3143c1cd7cc1cd3c5440d/assets/agents). The filenames `antigravity.png` and `copilot-cli.png` become `agy.png` and `copilot.png` to match the filter names. The upstream MIT notice is in [LICENSE](../LICENSE). Product marks belong to their respective owners.
 
-Rex, Ghostty and kitty must acknowledge a [Kitty graphics query](https://sw.kovidgoyal.net/kitty/graphics-protocol/) before the picker sends any PNG data. iTerm2 and WezTerm use [inline images](https://iterm2.com/documentation-images.html). The picker uses text in other terminals, inside tmux or GNU Screen, and with `NO_COLOR` or `RESUME_ASCII=1`.
+The picker and `resume onboard` share the same icons and text fallbacks. The guide checks terminal support once and reuses the result across search, project history and agent settings.
+
+Rex, Ghostty and kitty must acknowledge a [Kitty graphics query](https://sw.kovidgoyal.net/kitty/graphics-protocol/) before resume sends any PNG data. iTerm2 and WezTerm use [inline images](https://iterm2.com/documentation-images.html). Both interfaces use text in other terminals, inside tmux or GNU Screen, and with `NO_COLOR` or `RESUME_ASCII=1`.
 
 ## Text fallbacks and colors
 

@@ -37,7 +37,10 @@ type setupRow struct {
 	choices                    []setupChoice
 }
 
-type setupChoice struct{ label, action, tip string }
+type setupChoice struct {
+	label, action, tip string
+	agents             []string
+}
 
 func (r setupRow) usesLocalFallback() bool {
 	switch r.code {
@@ -100,29 +103,29 @@ func ollamaStatus(interactive bool) (code, state, tip string) {
 
 func recapChoices() []setupChoice {
 	choices := []setupChoice{
-		{"只看本机清单 · 无需安装", "week", "用 ↑↓ 预览安装位置和提问示例。选中未安装的助手后，按回车安装。\n" + recapRisk},
+		{label: "只看本机清单 · 无需安装", action: "week", tip: "用 ↑↓ 预览安装位置和提问示例。选中未安装的助手后，按回车安装。\n" + recapRisk},
 	}
-	add := func(agent, action, dest string, ready bool) {
+	add := func(agent, action, dest string, ready bool, ids ...string) {
 		label, tip := agent+" · 未安装", "安装回顾技能会保留已有文件。\n安装位置  "+dest+"/skills/resume-context/\n安装后，"
 		if ready {
 			label, action, tip = agent+" · 已安装", "ready", ""
 		}
-		choices = append(choices, setupChoice{label, action, tip + askRecap + "\n" + recapRisk})
+		choices = append(choices, setupChoice{label: label, action: action, tip: tip + askRecap + "\n" + recapRisk, agents: ids})
 	}
 	shared := skillAt(home + "/.agents")
 	codex, pi := shared || skillAt(codexDir()), shared || skillAt(piBase())
 	if codex == pi {
-		add("Codex 或 Pi", "recap=shared", "~/.agents", codex)
+		add("Codex 或 Pi", "recap=shared", "~/.agents", codex, "codex", "pi")
 	} else {
-		add("Codex", "recap=shared", "~/.agents", codex)
-		add("Pi", "recap=shared", "~/.agents", pi)
+		add("Codex", "recap=shared", "~/.agents", codex, "codex")
+		add("Pi", "recap=shared", "~/.agents", pi, "pi")
 	}
 	dest := "~/.claude"
 	if claudeSkillDir() != home+"/.claude" {
 		dest = "$CLAUDE_CONFIG_DIR"
 	}
-	add("Claude Code", "recap=claude", dest, skillAt(claudeSkillDir()))
-	add("agy（Antigravity）", "recap=agy", "~/.gemini/config", skillAt(home+"/.gemini/config"))
+	add("Claude Code", "recap=claude", dest, skillAt(claudeSkillDir()), "claude")
+	add("agy（Antigravity）", "recap=agy", "~/.gemini/config", skillAt(home+"/.gemini/config"), "agy")
 	return choices
 }
 
@@ -136,7 +139,7 @@ func (cfg settings) setupRows(interactive bool) []setupRow {
 		search = "RESUME_JEV_URL= resume"
 	}
 	example := func(label, query, tip string) setupChoice {
-		return setupChoice{label, "search=" + query, search + " " + query + "\n" + tip}
+		return setupChoice{label: label, action: "search=" + query, tip: search + " " + query + "\n" + tip}
 	}
 	add("search", "ready", "找回会话", "只在本机搜索", "在终端运行 "+search+" 登录 白屏，把「登录 白屏」换成你记得的词。",
 		example("记得几个词", "登录 白屏", "把「登录 白屏」换成你记得的词，用空格隔开。用 ↑↓ 预览，回车接着聊。"),
@@ -171,18 +174,18 @@ func (cfg settings) setupRows(interactive bool) []setupRow {
 		remote += "按 Ctrl-Y 联想时也会发送你正在输入的内容。"
 	}
 	choices := []setupChoice{
-		{"只在本机搜", "rank=local", "搜索词和对话都留在本机。\n联网排序会发送搜索词和会话片段，可能收费。"},
-		{"按 Ctrl-R 才联网排序（Jev）", "rank=manual", remote + "\n" + manualTip},
-		{"自动联网排序（Jev）", "rank=auto", remote + "\n输入多个词后，停下打字就会发送。用命令直接搜多个词也会发送。"},
+		{label: "只在本机搜", action: "rank=local", tip: "搜索词和对话都留在本机。\n联网排序会发送搜索词和会话片段，可能收费。"},
+		{label: "按 Ctrl-R 才联网排序（Jev）", action: "rank=manual", tip: remote + "\n" + manualTip},
+		{label: "自动联网排序（Jev）", action: "rank=auto", tip: remote + "\n输入多个词后，停下打字就会发送。用命令直接搜多个词也会发送。"},
 	}
 	if _, ok := os.LookupEnv("RESUME_JEV_URL"); !ok {
 		if addr == "" {
 			if !interactive {
 				tip += "\n请在 resume onboard 的「搜索排序」中填写服务地址和可选密钥。"
 			}
-			choices = append(choices, setupChoice{"仅保存地址和密钥，暂不开启联网", "service", "先保存 Jev 的连接信息，搜索仍在本机进行。"})
+			choices = append(choices, setupChoice{label: "仅保存地址和密钥，暂不开启联网", action: "service", tip: "先保存 Jev 的连接信息，搜索仍在本机进行。"})
 		} else {
-			choices = append(choices, setupChoice{"修改 Jev 地址和密钥", "service", "更新地址和密钥，保留当前排序方式。\n" + remote})
+			choices = append(choices, setupChoice{label: "修改 Jev 地址和密钥", action: "service", tip: "更新地址和密钥，保留当前排序方式。\n" + remote})
 		}
 	} else if addr == "" {
 		tip += "\n终端已关闭 Jev。要启用，请先运行 unset RESUME_JEV_URL。"
@@ -190,7 +193,7 @@ func (cfg settings) setupRows(interactive bool) []setupRow {
 		tip += "\n地址来自终端的 RESUME_JEV_URL。"
 	}
 	if jevURL != "" {
-		choices = append(choices, setupChoice{"测试 Jev 排序（可能收费）", "test", "回车会向已设置的 Jev 服务发送一次测试请求，可能收费。\n只用「登录 白屏」和两段虚构对话，真实会话留在本机。"})
+		choices = append(choices, setupChoice{label: "测试 Jev 排序（可能收费）", action: "test", tip: "回车会向已设置的 Jev 服务发送一次测试请求，可能收费。\n只用「登录 白屏」和两段虚构对话，真实会话留在本机。"})
 	}
 	add("rank", rankCode, "搜索排序", rank, tip, choices...)
 	suggestCode, suggest, suggestTip := "local", "本地历史和收藏", "记不全关键词？按 Ctrl-Y 看建议，或改用本机模型 Ollama（gemma4）。"
@@ -219,9 +222,9 @@ func (cfg settings) setupRows(interactive bool) []setupRow {
 			jevTip += "\n请先去「搜索排序」启用 Jev。"
 		}
 		add("suggest", suggestCode, "输入联想", suggest, suggestTip,
-			setupChoice{"用历史和收藏", "suggest=local", "只在本机找以前用过的词和收藏的搜索条件。\n" + trySuggest},
-			setupChoice{"用本机模型补全（Ollama）", "suggest=gemma4", ollamaTip},
-			setupChoice{"联网筛选建议（Jev，发送输入内容）", "suggest=jev", jevTip})
+			setupChoice{label: "用历史和收藏", action: "suggest=local", tip: "只在本机找以前用过的词和收藏的搜索条件。\n" + trySuggest},
+			setupChoice{label: "用本机模型补全（Ollama）", action: "suggest=gemma4", tip: ollamaTip},
+			setupChoice{label: "联网筛选建议（Jev，发送输入内容）", action: "suggest=jev", tip: jevTip})
 	}
 	archCode, arch := "off", "未添加"
 	if archive != "" {
@@ -234,7 +237,7 @@ func (cfg settings) setupRows(interactive bool) []setupRow {
 		add("archive", archCode, "归档会话", arch, "目录来自终端的 RESUME_ARCHIVE。要换目录，请先运行 unset RESUME_ARCHIVE。")
 	} else {
 		add("archive", archCode, "归档会话", arch, "把旧会话移到硬盘上了？填入含 MANIFEST.tsv 的目录，下次搜索就会一起查。",
-			setupChoice{"指定目录", "archive", "填写归档目录的完整路径。"}, setupChoice{"停止搜索归档", "archive=off", "只改变搜索范围，硬盘上的原文件会保留。"})
+			setupChoice{label: "指定目录", action: "archive", tip: "填写归档目录的完整路径。"}, setupChoice{label: "停止搜索归档", action: "archive=off", tip: "只改变搜索范围，硬盘上的原文件会保留。"})
 	}
 	add("branches", "built_in", "记录分支", "Claude Code 和 Codex 自动记录", "以后回到旧会话时，resume 会用当时的分支找回工作目录。")
 	for _, a := range []struct {
@@ -245,7 +248,7 @@ func (cfg settings) setupRows(interactive bool) []setupRow {
 			add(a.bin, "configured", a.name+" 分支", "已配置", "设置已写好。重开助手后，新会话会记录所在分支。")
 		} else if _, err := exec.LookPath(a.bin); err == nil {
 			add(a.bin, "available", a.name+" 分支", "可自动记住 Git 分支", "让 "+a.name+" 记住每次对话用的代码分支，方便回到当时的工作目录。",
-				setupChoice{"开启分支记录", a.bin + "=install", "写入 " + a.path + "。重开助手后，会话开始和结束时会在本机运行 resume --hook。"})
+				setupChoice{label: "开启分支记录", action: a.bin + "=install", tip: "写入 " + a.path + "。重开助手后，会话开始和结束时会在本机运行 resume --hook。"})
 		}
 	}
 	app := here()
