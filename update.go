@@ -21,6 +21,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"golang.org/x/term"
 )
 
 const projectModule = "github.com/ZephyrDeng/resume"
@@ -69,10 +71,15 @@ func assetName(platform, arch string) (string, error) {
 }
 
 // Keep HTTP and platform network libraries out of normal search startup.
-func fetchRelease(url string, limit int64) ([]byte, error) {
+func fetchRelease(url string, limit int64, progress io.Writer) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
-	c := exec.CommandContext(ctx, "curl", "-q", "-fsSL", "--proto", "=https", "--proto-redir", "=https", "--max-redirs", "4", "--connect-timeout", "5", "--max-filesize", strconv.FormatInt(limit, 10), url)
+	meter := "-sS"
+	if progress != nil {
+		meter = "--progress-bar"
+	}
+	c := exec.CommandContext(ctx, "curl", "-q", "-fL", meter, "--proto", "=https", "--proto-redir", "=https", "--max-redirs", "4", "--connect-timeout", "5", "--max-filesize", strconv.FormatInt(limit, 10), url)
+	c.Stderr = progress
 	p, err := c.StdoutPipe()
 	if err != nil {
 		return nil, err
@@ -106,16 +113,19 @@ func (r release) verify(name string, b []byte) error {
 	}
 	return nil
 }
-func (r release) download(name string) ([]byte, error) {
+func (r release) download(name string, progress io.Writer) ([]byte, error) {
 	prefix := "https://" + projectModule + "/releases/download/" + r.Tag + "/"
-	sums, err := fetchRelease(prefix+"checksums.txt", 65536)
+	sums, err := fetchRelease(prefix+"checksums.txt", 65536, nil)
 	if err != nil {
 		return nil, err
 	}
 	if err = r.verify("checksums.txt", sums); err != nil {
 		return nil, err
 	}
-	archive, err := fetchRelease(prefix+name, 32<<20)
+	if progress != nil {
+		fmt.Fprintln(progress, "downloading", name)
+	}
+	archive, err := fetchRelease(prefix+name, 32<<20, progress)
 	if err != nil {
 		return nil, err
 	}
@@ -315,7 +325,12 @@ func update(args []string) error {
 			return err
 		}
 	}
-	raw, err := fetchRelease(latestAPI, 1<<20)
+	var progress io.Writer
+	if op == "install" && term.IsTerminal(int(os.Stdout.Fd())) && term.IsTerminal(int(os.Stderr.Fd())) && os.Getenv("TERM") != "dumb" {
+		progress = os.Stderr
+		fmt.Fprintln(progress, "checking for updates...")
+	}
+	raw, err := fetchRelease(latestAPI, 1<<20, nil)
 	if err != nil {
 		return err
 	}
@@ -338,7 +353,7 @@ func update(args []string) error {
 	if err != nil {
 		return err
 	}
-	data, err := r.download(name)
+	data, err := r.download(name, progress)
 	if err != nil {
 		return err
 	}

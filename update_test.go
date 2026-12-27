@@ -13,6 +13,33 @@ import (
 	"testing"
 )
 
+func TestFetchReleaseProgress(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(dir+"/curl", []byte(`#!/bin/sh
+case " $* " in
+  *" --progress-bar "*) printf '### 50%%\r###### 100%%\n' >&2 ;;
+  *" -sS "*) ;;
+  *) exit 1 ;;
+esac
+printf 'archive'
+`), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	const url = "https://example.test/resume.tar.gz"
+	var progress bytes.Buffer
+	data, err := fetchRelease(url, 7, &progress)
+	if err != nil || string(data) != "archive" || progress.String() != "### 50%\r###### 100%\n" {
+		t.Fatalf("data=%q progress=%q err=%v", data, progress.String(), err)
+	}
+	if data, err = fetchRelease(url, 7, nil); err != nil || string(data) != "archive" {
+		t.Fatalf("quiet download: data=%q err=%v", data, err)
+	}
+	if _, err = fetchRelease(url, 6, &progress); err == nil {
+		t.Fatal("accepted oversized download")
+	}
+}
+
 func TestReleaseIntegrity(t *testing.T) {
 	for _, c := range [][]string{{"linux", "amd64", "Linux_x86_64"}, {"linux", "arm64", "Linux_aarch64"}, {"darwin", "amd64", "Darwin_x86_64"}, {"darwin", "arm64", "Darwin_arm64"}} {
 		a, e := assetName(c[0], c[1])
