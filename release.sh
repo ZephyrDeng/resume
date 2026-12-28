@@ -8,6 +8,8 @@ gh auth status >/dev/null
 git fetch -q --tags origin
 [[ -z $(git status --porcelain) ]] || { echo "工作区有未提交的改动" >&2; exit 1; }
 [[ $(git rev-parse HEAD) == $(git rev-parse origin/main) ]] || { echo "HEAD 和 origin/main 不一致" >&2; exit 1; }
+ci=$(gh run list --workflow ci.yml --commit "$(git rev-parse HEAD)" --event push -L 1 --json status,conclusion -q '.[] | .status + " " + .conclusion')
+[[ $ci == "completed success" ]] || { echo "这个提交的 Linux CI 还没通过（${ci:-没有记录}），本机测不到 Linux" >&2; exit 1; }
 
 go vet ./... && go mod tidy -diff && go test ./...
 
