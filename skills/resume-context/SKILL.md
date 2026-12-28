@@ -1,6 +1,6 @@
 ---
 name: resume-context
-description: 用户说「resume onboard」、问首次使用或按用途配置 resume 时提供引导。用 resume CLI 找回本机过去的 Claude Code / Codex / pi / Antigravity（agy）/ Cursor / Copilot 等 14 种编程 agent 的会话，说明当时做了什么，或在原来的工作树里重新打开。用户说「找一下之前那个会话」「上次做 X 的 session」「恢复那个 worktree」「接着之前的聊」，或需要回顾项目进展（recall、TL;DR、recap）、从历史对话里查当时的结论时使用。也用于预览、执行或持续监听本机 Rex 窗口命名与项目归并，以及创建具名窗口。也可搜索工具调用和附件，按分支筛选，重跑用户收藏，或只改终端标题。Find or reopen local coding sessions and organize terminal titles.
+description: 用户说「resume onboard」「帮我配置 Jev token」「开启实时记忆」或想配置 resume 时提供引导。用 resume CLI 找回本机过去的 Claude Code / Codex / pi / Antigravity（agy）/ Cursor / Copilot 等 14 种编程 agent 的会话，说明当时做了什么，或在原来的工作树里重新打开。用户说「找一下之前那个会话」「上次做 X 的 session」「恢复那个 worktree」「接着之前的聊」，或需要回顾项目进展（recall、TL;DR、recap）、从历史对话里查当时的结论时使用。也用于预览、执行或持续监听本机 Rex 窗口命名与项目归并，以及创建具名窗口。也可搜索工具调用和附件，按分支筛选，重跑用户收藏，或只改终端标题。Find or reopen local coding sessions and organize terminal titles.
 ---
 
 # resume-context
@@ -11,17 +11,33 @@ description: 用户说「resume onboard」、问首次使用或按用途配置 r
 
 1. 用 `command -v resume` 和 `resume --help` 核对版本。帮助列出 `resume onboard --json` 时，直接运行它读取状态。仅列出 `resume onboard` 时用 `resume onboard </dev/null`。更早的版本会把 onboard 当搜索词，按下表判断。缺少程序时见「安装检查」。
 2. 用 `features.<功能>.code` 判断状态，按 `skills` 确认当前助手的回顾技能。只说「onboard」时，先说现在能做什么，再给一个下一步。用 `state`、`next` 的内容解释，只展示相关功能，省去 JSON 和整张配置表。已知的助手、终端、服务地址和安装状态直接沿用。已有目标时只处理相关项。只问影响结果且确实缺少的信息，例如归档放在哪。
-3. 按 `features.<功能>.set` 选可用设置值；缺失时查看 `resume onboard --help`，留意环境变量和前置条件。用户明确选定且已授权后执行，例如 `resume onboard --set suggest=local --json`。回顾技能按宿主选 `recap=shared`（Codex、Pi）、`recap=claude` 或 `recap=agy`。旧版按帮助支持的选项执行。开启自动记录、联网发送会话或可能计费时，说明影响并确认授权。密钥由用户在本机交互界面填写，跳过聊天收集、命令行传参和读取设置文件。
+3. 按 `features.<功能>.set` 选可用设置值；缺失时查看 `resume onboard --help`，留意环境变量和前置条件。用户明确选定且已授权后执行，例如 `resume onboard --set suggest=local --json`。回顾技能按宿主选 `recap=shared`（Codex、Pi）、`recap=claude` 或 `recap=agy`。旧版按帮助支持的选项执行。开启自动记录、联网发送会话或可能计费时，说明影响并确认授权。密钥由用户在本机交互界面填写，跳过聊天收集、命令行传参和读取 resume 密钥文件。
 4. 用写入返回的 JSON 核对 `saved` 偏好和 `features` 当前状态。用 `features.suggest.effective` 看当前联想来源，`fallback=local` 表示暂用本地历史和收藏。Ollama 离线时用 `features.suggest.ollama_installation` 判断下一步。检测到 `cli` 或 `app` 时引导启动。`not_found` 表示 PATH 和常用应用目录未检测到安装，自定义路径可能漏检。确认缺少模型后再提示下载。用户启动 Ollama 或下载模型后，重跑 `resume onboard --json` 检查。旧版写完再运行 `resume onboard </dev/null`。告诉用户改了什么和下一步。区分「已保存」「当前生效」「实际调用通过」。默认跳过真实历史搜索和联网测试。
 
 | 什么时候 | 需要什么 |
 |---|---|
 | 搜会话、查看详情、在原目录继续 | 装好 CLI 就能搜；恢复时需要对应的 agent。可先试 `RESUME_JEV_URL= resume --json 登录 白屏`。 |
-| 让助手做 recall / recap | 加载本 skill 即可，由当前宿主总结。Jev 只参与搜索排序和可选联想。 |
+| 让助手做 recall / recap | 加载本 skill 即可，由当前宿主总结。手动回顾无需 Jev。 |
+| 实时记忆、自动召回 | Codex 和 Claude Code 可用异步 hook `resume --recall`。需要 Jev 协助区分候选时，按下文引导配置 token。 |
 | 本地排序难找准 | 选择可信的 Jev 服务，设置 `RESUME_JEV_URL`（根地址）、按需设置 `RESUME_JEV_KEY` 和 `RESUME_JEV_MODEL`。搜索词和会话摘录可能外发并计费。新版 `resume onboard --set rank=manual` 只在按 Ctrl-R 时发送排序请求，脚本搜索只用本机排序。单独设 `RESUME_JEV_DELAY=manual` 只控制选择器，普通多词搜索仍可能外发。 |
 | 想改善 Ctrl-Y 联想 | 默认本地。可设 `RESUME_SUGGEST=gemma4`（本机 Ollama 的 `gemma4:e4b`）或 `jev`（需 Jev，可能外发输入并计费）。Ollama 未连接或缺少模型时，说明首选项和当前可用的本地联想。 |
 | Pi / agy 需记录新会话的分支 | Pi 安装本仓库的包（见「安装与更新」）；agy 在 SessionStart 和 Stop 配置 `resume --hook`。 |
 | 找迁走的历史或整理窗口 | 归档根目录含 `MANIFEST.tsv` 时设 `RESUME_ARCHIVE`；整理窗口见「终端改名」，先预览。 |
+
+### 通过助手配置 Jev token
+
+用户可以直接说「帮我配置 Jev token，用于实时记忆」。由助手检查、引导和复核，用户只在本机输入密钥。只要求保存 token 时，保留现有搜索和 hook 设置。
+
+1. 先查 `resume --help` 和 `resume onboard --json`。看 `jev_configured`（有地址）、`jev_key_configured`（有密钥）及 `jev_source`（来源为 `environment`、`settings` 或 `none`）。已有密钥时直接复用，用户要求更换时再录入。旧版缺少密钥状态字段时，先引导用户确认现有配置。
+2. 缺少官方密钥时，引导用户在 [TypeSafe 控制台](https://console.typesafe.ai/) 的 API keys 创建或复制密钥。在用户可直接操作的本机终端启动 `resume onboard --jev-key`，让用户本人在隐藏输入框中粘贴并回车。助手只有后台终端时，把这条命令交给用户在本机运行，输入完只需回复「已保存」。告知密钥会明文写入权限为 `0600` 的本机设置文件。禁止在聊天中索取或回显 token、把值放入命令参数或 hook、读取剪贴板、打印密钥环境变量或读取 `~/.config/resume/settings.json`。
+3. 自定义网关或旧版 CLI 用 `resume onboard` →「搜索排序」→「仅保存地址和密钥」或「修改 Jev 地址和密钥」，由用户确认可信地址后输入对应的密钥。`jev_source=environment` 时，请用户在启动宿主的环境中配对设置 `RESUME_JEV_URL` 和 `RESUME_JEV_KEY`，或取消环境覆盖后再设置。空的 `RESUME_JEV_URL` 会强制停用 Jev。
+4. 录入后由助手重跑 `resume onboard --json`，核对地址与密钥状态。只报告是否已配置。没有实际测试时说明「尚未联网验证」。已启用 Jev 搜索排序且用户同意可能计费的测试时，可在「搜索排序」里选择「测试 Jev 排序」，使用虚构对话。
+
+### 配置异步召回
+
+先核对 `resume --help` 中的 `--recall` 和 `--jev`。缺少所需选项时，先引导用户更新 CLI，再改 hook。向用户说明本地召回也可能把跨项目摘录交给宿主模型。可选的 `resume --recall --jev` 仅在有多个合格候选且难以区分时，将当前请求片段、补充关键词和最多 5 条筛查后的摘录发给 Jev，每轮最多一次，可能计费。敏感信息过滤可能遗漏。搜索排序和召回的联网选项相互独立。
+
+按已授权的宿主和范围，在 Codex 的 `~/.codex/hooks.json` 或 Claude Code 的 `~/.claude/settings.json` 中，向 `hooks.UserPromptSubmit`、`hooks.PostToolUse` 各合并一个 `{"hooks":[{"type":"command","command":"resume --recall","async":true}]}`。用户明确授权 Jev 后，才把命令换为 `resume --recall --jev`。保留其他设置，已有召回项就地修改，避免重复。只核对相关命令和异步标记，Codex 提醒用户在 `/hooks` 中审核。恢复本地召回时移除 `--jev`，关闭自动召回时仅移除对应项。
 
 ## 安装检查
 

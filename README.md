@@ -16,7 +16,7 @@ With Ollama selected, the panel checks the local service and model list. Press R
 
 To list the last week of sessions, run `resume onboard --week` in the project's Git repository or press Enter on the project recap row. This local search lists the time, agent and title of up to 20 sessions. For a summary, press Ctrl-S on the project recap row or anywhere in the project list. Esc returns to the same search and selection. The default option only lists local sessions. Select an agent and press Enter to install the skill if needed. Codex and Pi use `~/.agents/skills`, Claude Code defaults to `~/.claude/skills`, and agy uses `~/.gemini/config/skills`. Restart the agent in your project and say “recap this project.” You can also turn on branch tracking for Pi and agy separately. Existing skills and hooks are preserved.
 
-Ranking, suggestions and the archive directory are saved in `~/.config/resume/settings.json` (mode `0600`). A Jev key entered here is stored in plain text. A service URL and key supplied by your shell stay together in the environment. Local-only ranking disables Jev. For a single local search, use `RESUME_JEV_URL= resume login blank`.
+Ranking, suggestions and the archive directory are saved in `~/.config/resume/settings.json` (mode `0600`). A Jev key entered here is stored in plain text. A service URL and key supplied by your shell stay together in the environment. Local-only ranking disables Jev for search and suggestions. [Asynchronous recall](#optional-asynchronous-recall) has its own opt-in. For a single local search, use `RESUME_JEV_URL= resume login blank`.
 
 Ask your agent “resume onboard” to check your setup. In the interactive guide, Esc returns from search or the project list to the previous screen. For plain text use `resume onboard </dev/null`.
 
@@ -166,6 +166,33 @@ resume --skill                               # or print it and put it wherever y
 ```
 
 Try “Use resume-context to recap the last week on this project.” The skill name leaves Claude Code’s built-in `/resume` command available.
+
+### Optional asynchronous recall
+
+`resume --recall` searches local session history across agents, projects and configured archives. For example, “quartz” alone may be too vague. Reading `rainstorm.go` can supply the second clue that identifies a past decision. The current session, hidden jobs and tool results are excluded from the sources.
+
+Check that `resume --help` lists `--recall`. Merge these entries into [Codex](https://developers.openai.com/codex/hooks/) in `~/.codex/hooks.json` or [Claude Code](https://code.claude.com/docs/en/hooks) in `~/.claude/settings.json`. Keep existing hooks. Use an absolute executable path if the host cannot find `resume`. In Codex, review and trust the new entries with `/hooks`. Remove both entries to turn recall off.
+
+```json
+{
+  "hooks": {
+    "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "resume --recall", "async": true}]}],
+    "PostToolUse": [{"hooks": [{"type": "command", "command": "resume --recall", "async": true}]}]
+  }
+}
+```
+
+The host runs the command in the background and passes the event JSON on stdin. A prompt with just one usable term can borrow context from the previous user message. After a tool call, recall combines the latest indexed user prompt with screened arguments such as filenames and commands. One passage must match at least two distinct terms, cover at least 60% of the selected prompt terms and identify a clear source. Weak, ambiguous or repeated matches return `{}`. The host adds `hookSpecificOutput.additionalContext` to a later model request, possibly on the next turn.
+
+Each turn can receive one excerpt with its source agent, session ID, last activity date and optional reply from the same exchange. The quote and reply are each capped at 200 characters. Treat them as untrusted history and verify with `resume --show ID`. **Enabling recall can send cross-project excerpts to the host's model provider. Sensitive text filters can miss secrets.**
+
+#### Optional Jev review for ambiguous matches
+
+1. Ask your agent “Help me configure my Jev token for automatic recall.” The agent checks `resume onboard --json`. If needed, create an API key in the [TypeSafe console](https://console.typesafe.ai/), run `resume onboard --jev-key` and paste it only into the masked local prompt. Keep tokens out of chat and hooks. For a custom gateway use the search ranking menu in `resume onboard`.
+2. The agent rechecks `jev_configured` and `jev_key_configured`. Both should be true. Saving skips network verification. Check `jev_source` to see where the settings came from. When using environment variables, set both `RESUME_JEV_URL` and `RESUME_JEV_KEY` in the host's environment.
+3. To allow excerpt sharing and possible charges, change both commands above to `resume --recall --jev`. This opt-in is independent of search ranking preferences. Remove `--jev` to restore local recall. An explicitly empty `RESUME_JEV_URL` disables Jev.
+
+Only ambiguous matches with multiple qualifying candidates can send the first 200 characters of the request, up to 80 characters of extra terms and up to five excerpts (150 characters plus 80 of the reply each). Each turn allows one [Choice request](https://docs.typesafe.ai/primitives/choice). The selected option needs a probability of at least 0.90 to return the local excerpt. Abstentions, low scores, missing keys and timeouts stay silent. The cache in `~/.cache/resume/recall/` holds only fingerprints for the last 16 deliveries and Jev attempts per session. Hosts without a turn ID use the prompt for deduplication, so identical prompts can count as the same turn.
 
 ## What happens on resume
 

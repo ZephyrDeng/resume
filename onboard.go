@@ -18,6 +18,7 @@ import (
 const setupHelp = `resume onboard                    查看当前设置、用法和可选功能
 resume onboard </dev/null        只看当前设置
 resume onboard --json            给助手读取状态；可与 --set 一起使用，返回保存后的状态
+resume onboard --jev-key         在本机终端隐藏输入 TypeSafe 的 Jev API token，保存时不联网
 resume onboard --week            在本机列出当前 Git 项目近 7 天的会话（最多 20 条）
 resume onboard --set rank=local|manual|auto
 resume onboard --set suggest=local|gemma4|jev
@@ -30,7 +31,8 @@ Jev 是可选的联网排序服务，会收到搜索词和会话片段，可能�
 manual：只在搜索列表按 Ctrl-R 时发送排序请求。脚本搜索只用本机排序。
 local：搜索词和会话留在本机，Jev 联想也会关闭。
 选择 Jev 联想且已启用 Jev 排序时，按 Ctrl-Y 会把正在输入的内容发给 Jev。
-首次设置地址和密钥请用交互界面。只想在本机搜一次：RESUME_JEV_URL= resume 登录 白屏`
+自定义服务请在交互界面设置地址和密钥。只想在本机搜一次：RESUME_JEV_URL= resume 登录 白屏
+异步召回单独选择。resume --recall 只在本机查找，--recall --jev 允许发送有歧义的候选摘录，可能收费。`
 
 type setupRow struct {
 	id, code, name, state, tip string
@@ -408,7 +410,13 @@ func (cfg settings) writeStatus() error {
 		Install   string   `json:"ollama_installation,omitempty"`
 	}
 	features := make(map[string]feature)
-	addr, _ := cfg.service()
+	addr, key := cfg.service()
+	source := "none"
+	if _, ok := os.LookupEnv("RESUME_JEV_URL"); ok {
+		source = "environment"
+	} else if addr != "" {
+		source = "settings"
+	}
 	for _, row := range cfg.setupRows(false) {
 		f := feature{Code: row.code, Label: row.name, State: row.state, Next: row.tip}
 		if row.id == "suggest" {
@@ -456,8 +464,46 @@ func (cfg settings) writeStatus() error {
 			"claude": skillAt(claudeSkillDir()),
 			"agy":    skillAt(home + "/.gemini/config"),
 		},
-		"jev_configured": addr != "",
+		"jev_configured":     addr != "",
+		"jev_key_configured": addr != "" && key != "",
+		"jev_source":         source,
 	})
+}
+
+// 让助手发起设置，密钥只经过用户本机的终端。自定义服务需在交互界面确认地址。
+func setupJevKey(cfg settings) error {
+	const endpoint = "https://api.typesafe.ai"
+	if _, ok := os.LookupEnv("RESUME_JEV_URL"); ok {
+		return errors.New("终端已指定 RESUME_JEV_URL，请在同一环境配置 RESUME_JEV_KEY 或先取消地址覆盖")
+	}
+	if cfg.URL != "" && cfg.URL != endpoint {
+		return errors.New("已设置自定义地址，请在 resume onboard 的「搜索排序」中确认地址并修改密钥")
+	}
+	if !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd())) {
+		return errors.New("请在本机交互终端运行 resume onboard --jev-key，密钥只在隐藏输入框填写")
+	}
+	s, err := openScreen()
+	if err != nil {
+		return err
+	}
+	key, err := s.setupInput("Jev API token · "+endpoint+"\n确认后替换密钥，明文保存在仅你可读的 ~/.config/resume/settings.json。请勿把密钥发到聊天。", true)
+	s.close()
+	if err != nil {
+		return err
+	}
+	if key == "" || strings.ContainsFunc(key, unicode.IsSpace) {
+		return errors.New("请输入完整的 Jev API token，原设置已保留")
+	}
+	old := cfg
+	if cfg.URL == "" {
+		cfg.URL, cfg.Rank = endpoint, "local"
+	}
+	cfg.Key = key
+	if err := cfg.save(old); err != nil {
+		return err
+	}
+	fmt.Println("Jev 密钥已保存，尚未联网验证。")
+	return nil
 }
 
 func onboard(args []string) error {
@@ -470,6 +516,9 @@ func onboard(args []string) error {
 		return err
 	}
 	cfg.apply()
+	if len(args) == 1 && args[0] == "--jev-key" {
+		return setupJevKey(cfg)
+	}
 	if len(args) == 1 && args[0] == "--week" {
 		return projectWeek()
 	}

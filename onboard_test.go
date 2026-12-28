@@ -396,3 +396,76 @@ func TestOnboard保留已有配置(t *testing.T) {
 		t.Fatal("forwarded a file credential to another host")
 	}
 }
+
+func TestOnboardJevKey(t *testing.T) {
+	w := newWorld(t)
+	// 模拟没有终端地址覆盖的新安装。
+	t.Setenv("RESUME_JEV_URL", "")
+	os.Unsetenv("RESUME_JEV_URL")
+	w.env = slices.DeleteFunc(w.env, func(s string) bool { return strings.HasPrefix(s, "RESUME_JEV_URL=") })
+	const token = "jv_live_test_only_12345"
+	path := w.home + "/.config/resume/settings.json"
+	status := func(source string, configured, key bool) {
+		t.Helper()
+		r := w.run("onboard", "--json")
+		var s struct {
+			Source     string `json:"jev_source"`
+			Configured bool   `json:"jev_configured"`
+			Key        bool   `json:"jev_key_configured"`
+		}
+		if r.code != 0 || json.Unmarshal([]byte(r.stdout), &s) != nil || s.Source != source || s.Configured != configured || s.Key != key ||
+			strings.Contains(r.stdout+r.stderr, token) || strings.Contains(r.stdout, "typesafe.ai") {
+			t.Fatal("expected a redacted status distinguishing endpoint and token")
+		}
+	}
+	status("none", false, false)
+	w.equal(w.runIn(token, "onboard", "--jev-key").code, 1)
+	w.pick("onboard --jev-key", until+"Jev API token", "\x1b")
+	if exists(path) {
+		t.Fatal("cancelled or non-interactive setup wrote settings")
+	}
+	out := w.pick("onboard --jev-key", until+"Jev API token", token+"\r")
+	w.match(out, "Jev 密钥已保存")
+	if strings.Contains(out, token) {
+		t.Fatal("token echoed to terminal")
+	}
+	var cfg settings
+	if readJSON(path, &cfg) != nil || cfg.Key != token || cfg.URL != "https://api.typesafe.ai" || cfg.Rank != "local" {
+		t.Fatal("token setup must keep normal searches local")
+	}
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0600 {
+		t.Fatal("insecure settings permissions")
+	}
+	status("settings", true, true)
+	w.pick("onboard --jev-key", until+"Jev API token", "\r")
+	if readJSON(path, &cfg) != nil || cfg.Key != token {
+		t.Fatal("empty input replaced the token")
+	}
+	w.write(path, jsonl(M{"url": "https://gateway.example", "key": token, "rank": "manual"}))
+	w.match(w.run("onboard", "--jev-key").stderr, "已设置自定义地址")
+	if readJSON(path, &cfg) != nil || cfg.URL != "https://gateway.example" || cfg.Rank != "manual" || cfg.Key != token {
+		t.Fatal("custom service must be preserved")
+	}
+	w.env = append(w.env, "RESUME_JEV_URL=https://gateway.example")
+	status("environment", true, false)
+	w.equal(w.run("onboard", "--jev-key").code, 1)
+	w.env = append(w.env, "RESUME_JEV_URL=", "RESUME_JEV_KEY="+token)
+	status("environment", false, false)
+	if exists(w.home + "/.cache/resume") {
+		t.Fatal("setup should not read history")
+	}
+}
+
+func TestBundledSkillGuidesJevSetup(t *testing.T) {
+	w := newWorld(t)
+	bundled := w.run("--skill").stdout
+	for _, step := range []string{"帮我配置 Jev token", "resume onboard --jev-key", "jev_key_configured", "jev_source", "RESUME_JEV_URL", "RESUME_JEV_KEY", "隐藏输入框", "禁止在聊天中索取", "尚未联网验证", "resume --recall --jev", "每轮最多一次", "可能计费"} {
+		if !strings.Contains(bundled, step) {
+			t.Errorf("missing Jev guidance: %s", step)
+		}
+	}
+	w.equal(w.run("onboard", "--set", "recap=shared", "--json").code, 0)
+	if installed, err := os.ReadFile(w.home + skillFile); err != nil || string(installed) != bundled {
+		t.Fatal("installed skill differs from --skill")
+	}
+}

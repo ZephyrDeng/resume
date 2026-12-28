@@ -20,6 +20,7 @@ const usage = `resume [关键词…]          找会话；匹配标题、路径�
 resume -o <id>…           在新窗口恢复，id 可只写前几位
 resume onboard            查看和修改设置；搜索同名词用 resume -- onboard
 resume onboard --json     读取功能状态和可用设置，供助手使用
+resume onboard --jev-key  在本机终端隐藏输入 TypeSafe 的 Jev API token
 resume onboard --week     在本机列出当前 Git 项目近 7 天的会话
 resume onboard --set 选项=值   用 resume onboard --help 查看可选项
 
@@ -33,6 +34,7 @@ resume --json [关键词…]   前 20 条结果，输出 JSON 数组；没有结
 resume --json [project:<目录>] [--all | --limit N [--offset M]] [--metadata-only] [--include-subagents]
 resume --show <id> --json [--role user|assistant|tool] [--context 0..20 关键词] [--include-tools] [--include-subagents]
 resume --show <id> [关键词…]  一个会话的目录、分支、恢复方式、命中原文、最近几句
+resume --recall [--jev]   异步 hook 召回。加 --jev 允许联网判断有歧义的摘录，可能收费
 resume --rename [apply|new|watch]  默认预览当前终端，apply 执行，--rename-only 只改名，--terminal 指定终端
 resume --rename --help    模型补名（--model haiku 或 pi:提供方/模型ID）、终端、迁移和清理选项
 resume --images [--session ID] [--refresh] [--json] [--ocr] [--describe] [--semantic] [--similar FILE] [关键词…]
@@ -55,7 +57,13 @@ func main() {
 }
 
 func cli(args []string) error {
-	if len(args) > 0 && args[0] == "onboard" && (len(args) == 1 || args[1] == "--set" || args[1] == "--help" || args[1] == "--week" || args[1] == "--json") {
+	if len(args) > 0 && args[0] == "--recall" {
+		if len(args) > 2 || len(args) == 2 && args[1] != "--jev" {
+			return errors.New("resume --recall [--jev]")
+		}
+		return json.NewEncoder(os.Stdout).Encode(memoryHook(len(args) == 2))
+	}
+	if len(args) > 0 && args[0] == "onboard" && (len(args) == 1 || args[1] == "--set" || args[1] == "--help" || args[1] == "--week" || args[1] == "--json" || args[1] == "--jev-key") {
 		return onboard(args[1:])
 	}
 	if len(args) > 0 && args[0] == "--rename" {

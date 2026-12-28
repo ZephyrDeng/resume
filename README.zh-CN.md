@@ -16,7 +16,7 @@ resume 登录页 白屏      # 匹配标题、路径、分支和对话正文
 
 自己查近 7 天的会话清单，在项目的 Git 仓库里运行 `resume onboard --week`，或选中「回顾项目」按回车。只在本机查找，最多列出最近 20 条的时间、助手和标题。想让助手总结进展，在「回顾项目」或清单中按 Ctrl-S，查看各助手的安装状态。按 Esc 回到原清单，保留关键词和选中位置。默认只看本机清单。选中未安装的助手，按回车安装回顾技能。Codex 和 Pi 使用 `~/.agents/skills`，Claude Code 默认使用 `~/.claude/skills`，agy 使用 `~/.gemini/config/skills`。在项目目录重开助手，问「帮我回顾这个项目最近 7 天的进展和下一步」。Pi 和 agy 的分支记录也能单独开启。已有的技能和分支记录会保留。
 
-搜索排序、输入联想和归档目录存在 `~/.config/resume/settings.json`（权限 `0600`）。在界面里填的 Jev 密钥会以明文保存在这个文件里。终端提供的服务地址和密钥配套使用，留在环境变量里。选「只在本机搜」会停用 Jev。单次本地搜索用 `RESUME_JEV_URL= resume 登录 白屏`。
+搜索排序、输入联想和归档目录存在 `~/.config/resume/settings.json`（权限 `0600`）。在界面里填的 Jev 密钥会以明文保存在这个文件里。终端提供的服务地址和密钥配套使用，留在环境变量里。选「只在本机搜」会停用 Jev 搜索排序和联想。[异步召回](#异步召回可选)单独选择是否使用 Jev。单次本地搜索用 `RESUME_JEV_URL= resume 登录 白屏`。
 
 对助手说「resume onboard」，它会先查当前设置，再按你的目标补齐缺少的部分。搜索和近 7 天清单都能按 Esc 返回上一级。普通文本状态用 `resume onboard </dev/null`。
 
@@ -165,6 +165,33 @@ resume --skill                               # 或打印出来，自己放到需
 ```
 
 装好后可以说「用 resume-context 回顾本项目最近一周的进展」。这个名称也保留了 Claude Code 自带的 `/resume` 命令。
+
+### 异步召回（可选）
+
+`resume --recall` 在用户发言后检索本机所有可搜索的历史会话，包含其他项目和已配置的归档。比如只说「quartz」时线索不足，随后读取 `rainstorm.go`，这两个词同时出现在一段旧对话里，就有机会找回当时的决定。检索会跳过当前会话、隐藏任务和工具输出。
+
+确认 `resume --help` 列出了 `--recall`。把下面两项合并进 [Codex](https://developers.openai.com/codex/hooks/) 的 `~/.codex/hooks.json` 或 [Claude Code](https://code.claude.com/docs/en/hooks) 的 `~/.claude/settings.json`，保留已有的 hook。宿主找不到命令时把 `resume` 换成可执行文件的绝对路径。Codex 中用 `/hooks` 审核并信任新增项。移除这两项即可关闭。
+
+```json
+{
+  "hooks": {
+    "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "resume --recall", "async": true}]}],
+    "PostToolUse": [{"hooks": [{"type": "command", "command": "resume --recall", "async": true}]}]
+  }
+}
+```
+
+宿主在后台启动命令，通过标准输入传入事件 JSON。新输入只有一个可用关键词时，补看上一条用户输入。工具执行后，用当前会话最近的用户输入和经过筛查的文件名、命令等参数补查。至少两个不同的词在同一段原文中命中，覆盖本次输入至少六成的候选词，并且能区分来源时，才返回 `hookSpecificOutput.additionalContext`。弱匹配、来源有歧义或重复时返回 `{}`。宿主在后续模型请求中加入结果，本轮可能已结束。
+
+每轮最多一条，含来源 agent、会话 ID、最后活跃日期、原文摘录和可选的同轮回复，各最多 200 字。把摘录视为待核对的历史资料，可用 `resume --show ID` 查证。**启用后，跨项目摘录可能随宿主请求发给模型服务商，敏感信息过滤可能遗漏。**
+
+#### 让 Jev 区分相近的历史（可选）
+
+1. 对助手说「帮我配置 Jev token，用于实时记忆」。助手用 `resume onboard --json` 检查地址和密钥状态。缺少官方密钥时，在 [TypeSafe 控制台](https://console.typesafe.ai/) 创建 API key，运行 `resume onboard --jev-key`，只在本机隐藏输入框粘贴。避免把密钥发给助手或写进 hook。自定义网关在 `resume onboard` 的「搜索排序」中配置。
+2. 助手复查 `jev_configured` 和 `jev_key_configured`。两项为真表示已配置，保存时跳过联网验证。`jev_source` 显示来源。由环境提供时，给启动宿主的环境配对设置 `RESUME_JEV_URL` 和 `RESUME_JEV_KEY`。
+3. 同意发送摘录和可能的费用后，将上面两条命令改为 `resume --recall --jev`。它独立于搜索排序偏好。移除 `--jev` 恢复本地召回。显式设置空的 `RESUME_JEV_URL` 也能停用 Jev。
+
+只有多个合格候选难以区分时，才会发送当前请求的前 200 字、最多 80 字补充关键词和最多 5 个候选（每条最多 150 字原文和 80 字回复）。每轮至多一次 [Choice 请求](https://docs.typesafe.ai/primitives/choice)。只有所选候选的概率达到 0.90 才返回本机原文。放弃选择、缺密钥、低分或超时均保持静默。去重目录 `~/.cache/resume/recall/` 只保存最近 16 次召回和 Jev 请求的指纹。没有轮次 ID 时按用户输入去重，相同输入可能被合并。
 
 ## 恢复时做什么
 

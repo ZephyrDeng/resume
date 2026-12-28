@@ -12,7 +12,7 @@ func completion(shell []string) error {
 	if len(shell) != 1 {
 		return errors.New("resume --completion bash|zsh|fish")
 	}
-	top := "--help -h --version --json --show -o --skill --hook --rename --saved --images --completion --update agent: -agent: dir: -dir: branch: -branch: tool: -tool: type:tool -type:tool date:today date:yesterday date:week date:month -date:today"
+	top := "--help -h --version --json --show -o --skill --hook --recall --rename --saved --images --completion --update agent: -agent: dir: -dir: branch: -branch: tool: -tool: type:tool -type:tool date:today date:yesterday date:week date:month -date:today"
 	for _, a := range agents {
 		top += " agent:" + a.name + " -agent:" + a.name
 	}
@@ -25,11 +25,12 @@ func completion(shell []string) error {
 		{"*--saved run*", "--json"}, {"*--saved*", "list save edit delete run"},
 		{"*--completion*", "bash zsh fish"}, {"*--images*", "--json --ocr --similar --session --describe --semantic --refresh"},
 		{"*--role", "user assistant tool"}, {"*--show*", "--json --role --context --include-tools --include-subagents"},
+		{"*--recall", "--jev"},
 		{"*onboard* --set", "rank=local rank=manual rank=auto suggest=local suggest=gemma4 suggest=jev archive=off recap=install recap=shared recap=claude recap=agy pi=install agy=install"},
 		{"*onboard --json", "--set"}, {"*onboard --set *", "--json"},
 		{"*--json*", top + " project:. --metadata-only --all --limit --offset --include-subagents"},
 		{"*--update*", "check rollback"},
-		{"*onboard", "--set --week --json --help"}, {"*", top + " onboard"},
+		{"*onboard", "--set --week --json --jev-key --help"}, {"*", top + " onboard"},
 	}
 	var b strings.Builder
 	switch shell[0] {
