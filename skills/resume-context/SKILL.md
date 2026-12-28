@@ -162,15 +162,15 @@ resume -o <id> [<id>…]           # 在新的终端窗口恢复；已经在跑�
 
 ## 终端改名
 
-- 只要改名时用 `resume --rename --rename-only` 预览，授权执行时用 `resume --rename apply --rename-only`。默认选择 Rex，其他终端加 `--terminal tmux|wezterm|kitty|ghostty|iterm2|terminal`。无法确认归属或手工标题时保留原状。不要自动开启终端权限。tmux 只有在用户同意关闭原生自动命名时才加 `--take-over-tmux`。
+- 只要改名时用 `resume --rename --rename-only` 预览，授权执行时用 `resume --rename apply --rename-only`。默认整理当前终端，认不出时用 Rex，可加 `--terminal rex|tmux|wezterm|kitty|ghostty|iterm2|terminal` 指定。无法确认归属或手工标题时保留原状。不要自动开启终端权限。tmux 只有在用户同意关闭原生自动命名时才加 `--take-over-tmux`。
 - Rex 默认允许迁移空闲窗口并检查迁空的来源。可用 `--move=false`、`--labels=false`、`--cleanup=false` 单独关闭对应步骤。用 `--cleanup-only --verbose` 单独检查已有空会话。目前 Rex 不提供原子条件删除，会报告保留原因。仅按 `confirmed` 统计完成项，`unconfirmed` 需要核对，不可把重试预览当作变更历史。
 
 ## 整理本机 Rex
 
-- 用户要求盘点时运行 `resume --rename`，按会话列出拟用名、窗口去向和保留原因。范围是本机全部会话。提醒用户，两段小写英文短横线名称可能被当作随机名。
-- 用户授权全量整理且预览符合范围时运行 `resume --rename apply`。报告读回结果和跳过项，发生迁移时说明已运行进程的 `REX_SESSION` 保留旧值。出错后重新预览核对已完成项。
+- 用户要求盘点时运行 `resume --rename --terminal rex`，按会话列出拟用名、窗口去向和保留原因。范围是本机全部会话。提醒用户，两段小写英文短横线名称可能被当作随机名。
+- 用户授权全量整理且预览符合范围时运行 `resume --rename apply --terminal rex`。报告读回结果和跳过项，发生迁移时说明已运行进程的 `REX_SESSION` 保留旧值。出错后重新预览核对已完成项。
 - 创建时用 `resume --rename new -c "$PWD" --window "任务名" -- codex`，按用户要求替换或省略启动命令。非 Git 目录加 `--name "会话名"`。返回完整会话 ID。
-- 只在用户要求持续整理时运行 `resume --rename watch --interval 60`，前台监听，Ctrl+C 停止。只在用户明确要求模型时加 `--model haiku` 或 `--model pi:提供方/模型ID`。即使预览也可能把筛查后的短请求发给服务商并产生费用。
+- 只在用户要求持续整理时运行 `resume --rename watch --terminal rex --interval 60`，前台监听，Ctrl+C 停止。只在用户明确要求模型时加 `--model haiku` 或 `--model pi:提供方/模型ID`。即使预览也可能把筛查后的短请求发给服务商并产生费用。
 
 ## 安装与更新
 

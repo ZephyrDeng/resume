@@ -199,7 +199,7 @@ Claude Code 和 Codex 会在会话文件里记分支，pi 和 agy 不记，所�
 
 ## 整理本机 Rex 窗口
 
-`resume --rename` 默认预览会话和窗口的新名称及按项目归并的方案。`apply` 执行一次，`watch` 启动时立即执行，之后持续整理。需要已运行的本机 Rex server，CLI 需支持 `rex do` 和 JSON 事件。搜索、恢复和 hook 独立运行。
+`resume --rename` 默认预览会话和窗口的新名称及按项目归并的方案。`apply` 执行一次，`watch` 启动时立即执行，之后持续整理。默认整理当前所在的终端，本节的 Rex 用法请在 Rex 里运行，或加 `--terminal rex`。需要已运行的本机 Rex server，CLI 需支持 `rex do` 和 JSON 事件。搜索、恢复和 hook 独立运行。
 
 ```bash
 resume --rename                       # 预览全部本机会话
@@ -217,7 +217,7 @@ resume --rename watch --model haiku   # 可选，异步补名
 
 ### 其他终端
 
-`resume --rename --terminal wezterm` 预览，`resume --rename apply --terminal wezterm` 执行。也支持 `watch`。可选 `tmux`、`kitty`、`ghostty`、`iterm2`、`terminal`，仅改项目标题，不迁移或清理。tmux 要显式加 `--take-over-tmux`，改名会关闭原生自动命名。kitty 依赖用户已有的远程控制授权。macOS 需要相应自动化权限，iTerm2 需要 Python API。不会自动开启权限。见[验证范围](docs/validation.md)。
+在 Ghostty 等终端里直接运行 `resume --rename` 预览，`resume --rename apply` 执行，也支持 `watch`。认不出当前终端，或用了 `new`、`--model`、`--cleanup-only`、`--labels=false` 这些只有 Rex 支持的用法时，默认用 Rex。要整理别的终端，加 `--terminal wezterm` 指定。可选 `rex`、`wezterm`、`tmux`、`kitty`、`ghostty`、`iterm2`、`terminal`，仅改项目标题，不迁移或清理。tmux 要显式加 `--take-over-tmux`，改名会关闭原生自动命名。kitty 依赖用户已有的远程控制授权。macOS 需要相应自动化权限，iTerm2 需要 Python API。不会自动开启权限。见[验证范围](docs/validation.md)。
 
 ### Rex 命名选项
 

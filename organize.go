@@ -156,7 +156,7 @@ resume --rename watch [--interval 60]
   [--rename-only|--cleanup-only] [--labels=false] [--move=false] [--cleanup=false] [--verbose]
 resume --rename new [-c DIR] [--name SESSION] [--window TITLE] [-- COMMAND ...]
 
-默认在本机整理。--rename-only 只改名，跳过迁移和清理。--verbose 显示跳过原因和可补名的窗口数。
+默认整理当前终端，认不出时用 Rex，--terminal 可指定。--rename-only 只改名，跳过迁移和清理。--verbose 显示跳过原因和可补名的窗口数。
 Rex 窗口缺少可用标题时，可用 Claude Code 或 pi 补名。预览也会发送筛查后的短请求，可能产生费用。
   resume --rename --rename-only --model haiku
   resume --rename apply --rename-only --model haiku
@@ -165,7 +165,7 @@ Rex 窗口缺少可用标题时，可用 Claude Code 或 pi 补名。预览也�
 	var name, window, cwd string
 	var interval int
 	var only, inspectEmpty, move, cleanup, rename, verbose, takeOver bool
-	terminal := fs.String("terminal", "rex", "terminal")
+	terminal := fs.String("terminal", "", "terminal")
 	if mode == "new" {
 		fs.StringVar(&cwd, "c", ".", "directory")
 		fs.StringVar(&cwd, "cwd", ".", "directory")
@@ -214,6 +214,16 @@ Rex 窗口缺少可用标题时，可用 Claude Code 或 pi 补名。预览也�
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	o := organizer{ctx: ctx, naming: n, mode: mode, model: model, known: map[string]rexSession{}, pending: make(chan suggestions, 1)}
+	if *terminal == "" {
+		*terminal = "rex"
+		// 默认整理当前终端。只有 Rex 能做的事、认不出的终端（比如开机自启的 watch）仍用 Rex
+		app := here()
+		known := slices.ContainsFunc(apps, func(a struct{ name, app string }) bool { return a.app == app })
+		if known && app != "Rex" && mode != "new" && model == "" && rename && !inspectEmpty {
+			*terminal = strings.ToLower(app)
+			fmt.Fprintf(os.Stderr, "整理当前终端 %s 的标题。要整理 Rex，加 --terminal rex\n", app)
+		}
+	}
 	if inspectEmpty {
 		if only || !cleanup || *terminal != "rex" {
 			return errors.New("--cleanup-only 仅适用于 Rex，不能与 --rename-only 或 --cleanup=false 同用")

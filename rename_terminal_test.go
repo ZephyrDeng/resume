@@ -9,10 +9,19 @@ import (
 func TestAdapterOwnership(t *testing.T) {
 	for app, procName := range map[string]string{"tmux": "tmux: server", "kitty": "kitty", "wezterm": "wezterm-gui", "iterm2": "iTerm2", "terminal": "Terminal", "ghostty": "ghostty"} {
 		t.Run(app, func(t *testing.T) {
-			dir := t.TempDir()
-			fakeSystem(t, fake{proc: p(40, 1, "", procName)}, fake{proc: p(41, 40, "/dev/ttys001", "zsh"), cwd: dir + "/demo"})
-			dir = home
-			system.cwd = func(int) string { return dir + "/demo" }
+			procs := []fake{{proc: p(40, 1, "", procName)}, {proc: p(41, 40, "/dev/ttys001", "zsh")}}
+			if app == "ghostty" || app == "terminal" || app == "iterm2" { // macOS 上隔着一层 root 的 login
+				procs = append(procs, fake{proc: p(42, 40, "/dev/ttys001", "login")}, fake{proc: p(43, 41, "/dev/ttys001", "claude")})
+				procs[1].ppid = 42
+			}
+			fakeSystem(t, procs...)
+			dir := home
+			system.cwd = func(pid int) string {
+				if pid == 42 {
+					return ""
+				}
+				return dir + "/demo"
+			}
 			put(t, "demo/.git/HEAD", "ref: refs/heads/main")
 			save := command
 			t.Cleanup(func() { command = save })
@@ -55,6 +64,43 @@ func TestAdapterOwnership(t *testing.T) {
 				t.Fatal(err, o.log)
 			}
 		})
+	}
+}
+
+func TestTabOutsideProject(t *testing.T) {
+	fakeSystem(t, fake{proc: p(40, 1, "", "ghostty")}, fake{proc: p(41, 40, "/dev/ttys001", "login")}, fake{proc: p(42, 41, "/dev/ttys001", "zsh"), cwd: "/"})
+	fakeCommand(t, map[string]string{"osascript": "uid\t/dev/ttys001\t\t."})
+	o := organizer{}
+	if err := o.tabRound("ghostty", false); err != nil || o.log.reasons["当前目录不是可整理的 Git 项目"] != 1 {
+		t.Fatal(err, o.log)
+	}
+}
+
+func TestRenameDefaultsToCurrentTerminal(t *testing.T) {
+	fakeSystem(t)
+	t.Setenv("PATH", "") // 没装 Rex
+	log := fakeCommand(t, nil)
+	for _, c := range []struct {
+		app  string
+		args []string
+		rex  bool
+	}{
+		{"Ghostty", nil, false},
+		{"Ghostty", []string{"apply", "--rename-only"}, false},
+		{"tmux", nil, false},
+		{"Rex", nil, true},
+		{"launchd", nil, true},
+		{"Ghostty", []string{"--terminal", "rex"}, true},
+		{"Ghostty", []string{"--cleanup-only"}, true}, // 只有 Rex 支持
+		{"Ghostty", []string{"--model", "haiku"}, true},
+		{"Ghostty", []string{"new", "--name", "x"}, true},
+	} {
+		*log = nil
+		inTerminal(t, c.app)
+		err := organize(c.args)
+		if usedRex := err != nil && strings.Contains(err.Error(), "rex "); usedRex != c.rex || (len(*log) == 0) != c.rex {
+			t.Errorf("%s %v：%v %v", c.app, c.args, err, *log)
+		}
 	}
 }
 

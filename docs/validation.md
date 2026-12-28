@@ -63,7 +63,7 @@ Each session has a branch, one mixed-language prompt, a Bash call and a Read cal
 | tmux 3.5a | Real private server. Default protected native naming. Explicit takeover changed the window name and set automatic-rename to 0. A subsequent user title stayed intact. To return to native naming, use `tmux set-window-option -t @ID automatic-rename on`. |
 | WezTerm 20240203 | Real Linux mux with a local shell. Read `tab_id`, `pane_id`, tty and override, set the [tab title](https://wezterm.org/cli/cli/set-tab-title.html) by ID and read it back. |
 | kitty 0.51.1 | Real default configuration refused [remote control](https://sw.kovidgoyal.net/kitty/remote-control). No permissions were changed. Positive writes, title source, nested tmux, a concurrent edit and failed read-back used fixtures. Missing `title_overridden` skips the tab. |
-| Ghostty 1.4+ | macOS only. [AppleScript dictionary](https://github.com/ghostty-org/ghostty/blob/main/macos/Ghostty.sdef) terminal ID, tty and name override. Protocol fixture only. |
+| Ghostty 1.4+ | macOS only. [AppleScript dictionary](https://github.com/ghostty-org/ghostty/blob/main/macos/Ghostty.sdef) terminal ID, tty and name override. Real 1.4.0 on macOS with one tab: the tab was skipped outside a Git project, and apply inside one renamed it and confirmed the read-back. |
 | iTerm2 | macOS only. Requires an authorized [Python API](https://iterm2.com/python-api/examples/tabtitle.html) and an interpreter with the iterm2 module available under `python3 -I`. Tab ID, session tty and titleOverride. Protocol fixture only. |
 | Terminal.app | macOS only. AppleScript window ID plus tab tty and custom title. Protocol fixture only. |
 

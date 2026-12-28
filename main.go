@@ -33,7 +33,7 @@ resume --json [关键词…]   前 20 条结果，输出 JSON 数组；没有结
 resume --json [project:<目录>] [--all | --limit N [--offset M]] [--metadata-only] [--include-subagents]
 resume --show <id> --json [--role user|assistant|tool] [--context 0..20 关键词] [--include-tools] [--include-subagents]
 resume --show <id> [关键词…]  一个会话的目录、分支、恢复方式、命中原文、最近几句
-resume --rename [apply|new|watch]  默认预览 Rex，apply --rename-only 只改名，--terminal 指定终端
+resume --rename [apply|new|watch]  默认预览当前终端，apply 执行，--rename-only 只改名，--terminal 指定终端
 resume --rename --help    模型补名（--model haiku 或 pi:提供方/模型ID）、终端、迁移和清理选项
 resume --images [--session ID] [--refresh] [--json] [--ocr] [--describe] [--semantic] [--similar FILE] [关键词…]
 resume --update [check|rollback]  更新独立安装或检查版本、回滚

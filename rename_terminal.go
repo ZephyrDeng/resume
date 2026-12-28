@@ -175,14 +175,16 @@ func (o *organizer) tabs(app string) (map[string]tabTarget, error) {
 				if strings.ToLower(appOf(ps, pid)) != app {
 					continue
 				}
-				if p.PID == 0 && ps[pr.ppid].tty == pr.tty {
+				// macOS 终端先开 root 的 login，再由它开 shell；login 的目录读不到，要看 shell
+				if up := ps[pr.ppid]; p.PID == 0 && (pr.name == "login" || up.tty == pr.tty && up.name != "login") {
 					continue
 				}
 				ids = append(ids, pid)
 			}
 			if len(ids) == 1 {
 				pid := ids[0]
-				repo := o.project(system.cwd(pid))
+				cwd := system.cwd(pid)
+				repo := o.project(cwd)
 				if repo.name != "" {
 					found = true
 					if t.want != "" && !strings.HasPrefix(t.binding, repo.key+"\n") {
@@ -193,6 +195,8 @@ func (o *organizer) tabs(app string) (map[string]tabTarget, error) {
 					}
 					t.binding += fmt.Sprintf("%s/%d/%d;", p.Pane, pid, ps[pid].started.UnixNano())
 					t.want = o.terminal(repo.name)
+				} else if cwd != "" && t.skip == "" {
+					t.skip = "当前目录不是可整理的 Git 项目"
 				}
 			}
 		}

@@ -200,7 +200,7 @@ Claude Code and Codex store the branch in their session files. pi and agy do not
 
 ## Organize local Rex windows
 
-`resume --rename` previews proposed names and window moves by project. Use `apply` to make the changes once or `watch` to apply them at startup and as sessions change. It requires a running local Rex server with a CLI that supports `rex do` and JSON events. Search, recovery and hooks work independently.
+`resume --rename` previews proposed names and window moves by project. Use `apply` to make the changes once or `watch` to apply them at startup and as sessions change. The default target is the terminal you run it in, so run the Rex commands in this section inside Rex or add `--terminal rex`. Organizing Rex requires a running local Rex server with a CLI that supports `rex do` and JSON events. Search, recovery and hooks work independently.
 
 ```bash
 resume --rename                         # preview all local sessions
@@ -218,7 +218,7 @@ Reports show old and new names and transfer destinations. Success requires an ac
 
 ### Other terminals
 
-Use `resume --rename --terminal wezterm` to preview and `resume --rename apply --terminal wezterm` to apply. Watch also works. Other values are `tmux`, `kitty`, `ghostty`, `iterm2` and `terminal`. These adapters set project titles only. tmux requires explicit `--take-over-tmux` because renaming disables native automatic naming. kitty requires existing remote control authorization. macOS adapters need automation permission or the iTerm2 Python API. No permissions are enabled automatically. See [verification and requirements](docs/validation.md).
+Inside Ghostty or another supported terminal, run `resume --rename` to preview and `resume --rename apply` to apply. Watch also works. Rex remains the default when the terminal is not recognized or when you use Rex-only options: `new`, `--model`, `--cleanup-only` or `--labels=false`. To target another terminal, add `--terminal wezterm`. Other values are `rex`, `tmux`, `kitty`, `ghostty`, `iterm2` and `terminal`. These adapters set project titles only. tmux requires explicit `--take-over-tmux` because renaming disables native automatic naming. kitty requires existing remote control authorization. macOS adapters need automation permission or the iTerm2 Python API. No permissions are enabled automatically. See [verification and requirements](docs/validation.md).
 
 ### Rex naming options
 
