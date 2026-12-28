@@ -28,21 +28,7 @@ description: 用户说「resume onboard」、问首次使用或按用途配置 r
 先确认 `command -v resume` 有输出。没有就说明要装到 `~/.local/bin/resume`，用户同意后运行下面的命令；用户已经要求安装时直接运行：
 
 ```bash
-(
-  set -eu
-  tmp=$(mktemp -d)
-  cd "$tmp"
-  base=https://github.com/ZephyrDeng/resume/releases/latest/download
-  file="resume_$(uname -s)_$(uname -m).tar.gz"
-  curl -qfsSL --proto '=https' "$base/checksums.txt" -o checksums.txt
-  curl -qfsSL --proto '=https' "$base/$file" -o "$file"
-  awk -v name="$file" '$2 == name {print $1 "  " name}' checksums.txt > expected
-  if command -v sha256sum >/dev/null; then sha256sum -c expected; else shasum -a 256 -c expected; fi
-  tar -xzf "$file" resume
-  mkdir -p "$HOME/.local/bin"
-  install -m 755 resume "$HOME/.local/bin/resume"
-  "$HOME/.local/bin/resume" --version
-)
+curl -fsSL https://raw.githubusercontent.com/ZephyrDeng/resume/main/install.sh | bash
 ```
 
 最后一行打印版本号才算装好。`command -v resume` 仍然没有输出时，提醒用户把 `~/.local/bin` 加进 `PATH`。更新程序和安装这个 skill 见文末「安装与更新」。
@@ -197,7 +183,7 @@ npx skills update resume-context -g -y            # 更新用上一条命令装�
 pi install git:github.com/ZephyrDeng/resume       # pi：skill 加 hook
 ```
 
-- `resume --update` 拒绝更新时，先用 `which -a resume` 看程序在哪。在 Go 的 bin 目录就运行 `go install github.com/ZephyrDeng/resume@latest`；由包管理器安装就用它升级。
+- `resume --update` 拒绝更新时，先用 `which -a resume` 看程序在哪。在 Go 的 bin 目录就运行 `go install github.com/ZephyrDeng/resume@latest`；Homebrew 装的用 `brew upgrade resume`。
 - `~/.agents/skills/resume-context` 本身是符号链接时，skill 由用户自己维护，不要重装覆盖。
 
 ## 注意

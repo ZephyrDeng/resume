@@ -33,30 +33,22 @@ In a terminal a regular search opens a picker: Enter resumes the session right t
 ## Install
 
 ```bash
-(
-  set -eu
-  tmp=$(mktemp -d)
-  cd "$tmp"
-  base=https://github.com/ZephyrDeng/resume/releases/latest/download
-  file="resume_$(uname -s)_$(uname -m).tar.gz"
-  curl -qfsSL --proto '=https' "$base/checksums.txt" -o checksums.txt
-  curl -qfsSL --proto '=https' "$base/$file" -o "$file"
-  awk -v name="$file" '$2 == name {print $1 "  " name}' checksums.txt > expected
-  if command -v sha256sum >/dev/null; then sha256sum -c expected; else shasum -a 256 -c expected; fi
-  tar -xzf "$file" resume
-  mkdir -p "$HOME/.local/bin"
-  install -m 755 resume "$HOME/.local/bin/resume"
-  "$HOME/.local/bin/resume" --version
-)
+brew install ZephyrDeng/tap/resume
 ```
 
-Put `~/.local/bin` on your `PATH`. You can also install with `go install github.com/ZephyrDeng/resume@latest`. If you use a package manager, keep upgrading with it.
+Or without Homebrew:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ZephyrDeng/resume/main/install.sh | bash
+```
+
+The script installs to `~/.local/bin`, which needs to be on your `PATH`. You can also install with `go install github.com/ZephyrDeng/resume@latest`. Upgrade a Homebrew install with `brew upgrade resume`. When switching from the script to Homebrew, delete `~/.local/bin/resume` so the old copy does not run first.
 
 **Standalone updates**  Use `resume --update check` to compare versions, `resume --update` to install the latest stable release and `resume --update rollback` to restore the previous binary. In a terminal, `resume --update` shows download progress on stderr. Background updates and redirected output skip the progress bar. Updates require a writable, user-owned stable binary without symlinks in `~/.local/bin`, `~/bin` or a Go install directory (`$GOBIN`, `$GOPATH/bin`, `~/go/bin`). Set `RESUME_AUTO_UPDATE=1` to check and install in the background at most daily on search. Unset it before rolling back. Checks are off by default. If the anonymous GitHub API request fails, for example because its hourly quota is used up, the version check retries with `gh` when it is installed and logged in.
 
 The updater uses HTTPS, verifies GitHub's SHA-256 digests for the archive and `checksums.txt`, checks the archive against that file and checks the Go module, version and platform before an atomic replacement. The initial install script checks the checksum file only. These checks share a GitHub trust source. They provide no independent signature or protection against a compromised publisher.
 
-The macOS binaries are not notarized. The command above is unaffected, but a copy downloaded in a browser is blocked until you run `xattr -d com.apple.quarantine resume`.
+The macOS binaries are not notarized. The commands above are unaffected, but a copy downloaded in a browser is blocked until you run `xattr -d com.apple.quarantine resume`.
 
 The first run builds an index, which takes about 12 seconds for 5,500 coding sessions on an Apple M4. Later searches take about 0.02 seconds.
 
@@ -314,7 +306,7 @@ go run ./bench -dir /tmp/bench -fr "$(which fr)"
 
 ## resume or fast-resume?
 
-[fast-resume](https://github.com/angristan/fast-resume) does the same job for the same 14 agents, also with typo tolerance and filters. It installs from Homebrew, Nix or npm, which `resume` does not. `resume` adds:
+[fast-resume](https://github.com/angristan/fast-resume) does the same job for the same 14 agents, also with typo tolerance and filters. It also installs from Nix or npm, which `resume` does not. `resume` adds:
 
 - **Speed.** A search is about 11 times faster on the benchmark above, and a keystroke in the picker about 4 times.
 - **Deleted worktrees.** `resume` recreates them. fast-resume cannot resume a session whose directory is gone ([#87](https://github.com/angristan/fast-resume/issues/87)).

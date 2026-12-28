@@ -26,7 +26,7 @@ for target in darwin/arm64/Darwin_arm64 darwin/amd64/Darwin_x86_64 linux/arm64/L
   IFS=/ read -r os arch name <<< "$target"
   mkdir -p "dist/$name"
   CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath -ldflags "-s -w" -o "dist/$name/resume" .
-  tar -czf "dist/resume_$name.tar.gz" -C "dist/$name" resume -C ../licenses LICENSE THIRD_PARTY_LICENSES
+  tar --no-xattrs -czf "dist/resume_$name.tar.gz" -C "dist/$name" resume -C ../licenses LICENSE THIRD_PARTY_LICENSES
 done
 (cd dist && shasum -a 256 resume_*.tar.gz > checksums.txt)
 [[ $("dist/$(uname -s)_$(uname -m)/resume" --version) == "$tag" ]]
@@ -35,3 +35,5 @@ git push origin "$tag"
 trap 'echo "tag 已推送，Release 没建成；修好后重跑上面那行 gh release create" >&2' ERR
 set -x
 gh release create "$tag" dist/*.tar.gz dist/checksums.txt --verify-tag --title "$tag" --notes-file "$notes"
+trap 'echo "Release 已发布，Homebrew 没更新；修好后重跑 ./brew.sh $tag" >&2' ERR
+./brew.sh "$tag"

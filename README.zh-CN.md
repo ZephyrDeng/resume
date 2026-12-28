@@ -32,24 +32,16 @@ resume 登录页 白屏      # 匹配标题、路径、分支和对话正文
 ## 安装
 
 ```bash
-(
-  set -eu
-  tmp=$(mktemp -d)
-  cd "$tmp"
-  base=https://github.com/ZephyrDeng/resume/releases/latest/download
-  file="resume_$(uname -s)_$(uname -m).tar.gz"
-  curl -qfsSL --proto '=https' "$base/checksums.txt" -o checksums.txt
-  curl -qfsSL --proto '=https' "$base/$file" -o "$file"
-  awk -v name="$file" '$2 == name {print $1 "  " name}' checksums.txt > expected
-  if command -v sha256sum >/dev/null; then sha256sum -c expected; else shasum -a 256 -c expected; fi
-  tar -xzf "$file" resume
-  mkdir -p "$HOME/.local/bin"
-  install -m 755 resume "$HOME/.local/bin/resume"
-  "$HOME/.local/bin/resume" --version
-)
+brew install ZephyrDeng/tap/resume
 ```
 
-把 `~/.local/bin` 加入 `PATH`。也可以用 `go install github.com/ZephyrDeng/resume@latest`。
+不用 Homebrew 的话：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ZephyrDeng/resume/main/install.sh | bash
+```
+
+脚本装到 `~/.local/bin`，需要把它加入 `PATH`。也可以用 `go install github.com/ZephyrDeng/resume@latest`。Homebrew 版用 `brew upgrade resume` 升级。从脚本安装换成 Homebrew 时，删掉 `~/.local/bin/resume`，免得先运行到旧的那份。
 
 **更新独立安装**  用 `resume --update check` 查看本机与 GitHub 最新稳定版，`resume --update` 安装新版，`resume --update rollback` 恢复保留的上一版。在终端里运行 `resume --update` 时，下载进度条显示在标准错误流。后台更新或重定向输出时隐藏进度条。只管理 `~/.local/bin`、`~/bin` 和 Go 安装目录（`$GOBIN`、`$GOPATH/bin`、`~/go/bin`）里用户拥有且可写、没有符号链接的稳定版。包管理器安装请用原工具升级。显式设置 `RESUME_AUTO_UPDATE=1` 后，普通搜索会在后台每天最多检查并更新一次，回滚前请关闭该选项。默认不检查。匿名访问 GitHub API 失败时（例如每小时额度用完），如果装了 `gh` 且已登录，会改用它查询最新版本。
 
@@ -313,7 +305,7 @@ go run ./bench -dir /tmp/bench -fr "$(which fr)"
 
 ## 用 resume 还是 fast-resume
 
-[fast-resume](https://github.com/angristan/fast-resume) 做的是同一件事，支持同样的 14 种 agent，也有拼写容错和筛选条件。它能用 Homebrew、Nix、npm 安装，`resume` 还不行。`resume` 多出这些：
+[fast-resume](https://github.com/angristan/fast-resume) 做的是同一件事，支持同样的 14 种 agent，也有拼写容错和筛选条件。它还能用 Nix、npm 安装，`resume` 不行。`resume` 多出这些：
 
 - **速度。** 在上面的评测里，搜索快约 11 倍，选择器里每个按键快约 4 倍。
 - **重建已删的工作树。** 目录没了，fast-resume 就恢复不了那个会话（[#87](https://github.com/angristan/fast-resume/issues/87)）。
