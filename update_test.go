@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestFetchReleaseProgress(t *testing.T) {
@@ -37,6 +38,47 @@ printf 'archive'
 	}
 	if _, err = fetchRelease(url, 6, &progress); err == nil {
 		t.Fatal("accepted oversized download")
+	}
+}
+
+func TestLatestReleaseFallback(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	script := func(name, body string) {
+		t.Helper()
+		if err := os.WriteFile(dir+"/"+name, []byte("#!/bin/sh\n"+body), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	curl := func(remaining int) {
+		script("curl", fmt.Sprintf(`case "$*" in
+  *rate_limit) echo '{"resources":{"core":{"limit":60,"remaining":%d,"reset":1798428897}}}' ;;
+  *) exit 56 ;;
+esac
+`, remaining))
+	}
+	reset := time.Unix(1798428897, 0).Format("15:04")
+
+	curl(0)
+	if _, err := latestRelease(); err == nil || !strings.Contains(err.Error(), "resets at "+reset) {
+		t.Fatal("no gh:", err)
+	}
+	script("gh", "exit 4\n")
+	if _, err := latestRelease(); err == nil || !strings.Contains(err.Error(), "resets at "+reset) {
+		t.Fatal("logged out:", err)
+	}
+	curl(9)
+	if _, err := latestRelease(); err == nil || !strings.Contains(err.Error(), "exit status 56") {
+		t.Fatal("other failure:", err)
+	}
+	t.Setenv("CLICOLOR_FORCE", "1")
+	script("gh", `[ "$CLICOLOR_FORCE$*" = "0api --hostname github.com `+latestPath+`" ] && printf gh`)
+	if raw, err := latestRelease(); err != nil || string(raw) != "gh" {
+		t.Fatalf("gh: %q %v", raw, err)
+	}
+	script("curl", "printf curl")
+	if raw, err := latestRelease(); err != nil || string(raw) != "curl" {
+		t.Fatalf("anonymous first: %q %v", raw, err)
 	}
 }
 

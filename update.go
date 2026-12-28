@@ -26,7 +26,8 @@ import (
 )
 
 const projectModule = "github.com/ZephyrDeng/resume"
-const latestAPI = "https://api.github.com/repos/ZephyrDeng/resume/releases/latest"
+const githubAPI = "https://api.github.com/"
+const latestPath = "repos/ZephyrDeng/resume/releases/latest"
 
 type release struct {
 	Tag               string `json:"tag_name"`
@@ -98,6 +99,33 @@ func fetchRelease(url string, limit int64, progress io.Writer) ([]byte, error) {
 		return nil, fmt.Errorf("GitHub download failed (%s): %w", url, err)
 	}
 	return data, nil
+}
+
+// Anonymous calls share 60 requests per hour per IP, so a shared proxy exit can
+// run out. gh then retries on the user's own quota, without exposing its token here.
+func latestRelease() ([]byte, error) {
+	raw, err := fetchRelease(githubAPI+latestPath, 1<<20, nil)
+	if err == nil {
+		return raw, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	gh := exec.CommandContext(ctx, "gh", "api", "--hostname", "github.com", latestPath)
+	gh.Env = append(os.Environ(), "CLICOLOR_FORCE=0", "GH_FORCE_TTY=") // either one colors the JSON
+	if raw, e := gh.Output(); e == nil {
+		return raw, nil
+	}
+	// curl's exit code is the same for every HTTP error; this endpoint is free to call.
+	var quota struct {
+		Resources struct {
+			Core struct{ Limit, Remaining, Reset int64 }
+		}
+	}
+	raw, e := fetchRelease(githubAPI+"rate_limit", 1<<16, nil)
+	if core := &quota.Resources.Core; e == nil && json.Unmarshal(raw, &quota) == nil && core.Limit > 0 && core.Remaining == 0 {
+		return nil, fmt.Errorf("GitHub anonymous API quota used up for this IP (%d per hour), resets at %s; retry then, or run gh auth login to use your own quota", core.Limit, time.Unix(core.Reset, 0).Format("15:04"))
+	}
+	return nil, err
 }
 
 func (r release) verify(name string, b []byte) error {
@@ -330,7 +358,7 @@ func update(args []string) error {
 		progress = os.Stderr
 		fmt.Fprintln(progress, "checking for updates...")
 	}
-	raw, err := fetchRelease(latestAPI, 1<<20, nil)
+	raw, err := latestRelease()
 	if err != nil {
 		return err
 	}
