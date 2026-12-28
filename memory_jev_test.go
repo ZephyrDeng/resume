@@ -75,7 +75,8 @@ func TestMemoryJevReview(t *testing.T) {
 		w.equal(run(), result{"{}\n", "", 0})
 	}
 	w.env = original
-	for _, prompt := range []string{"quartz", "quartz rainstorm token=hunter2x", "quartz rainstorm /private/file"} {
+	// 输入路径和候选路径要用不同的词，避免凭路径就能在本机选出唯一结果。
+	for _, prompt := range []string{"quartz", "quartz rainstorm token=hunter2x", "quartz rainstorm /unshared/file"} {
 		e["prompt"] = prompt
 		w.equal(run(), result{"{}\n", "", 0})
 	}
