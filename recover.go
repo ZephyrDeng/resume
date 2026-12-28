@@ -163,7 +163,7 @@ func locate(x *index, s *session) (spot, error) {
 }
 
 // 让会话文件和目录就位
-func prepare(x *index, s *session) error {
+func prepare(x *index, s *session, warn io.Writer) error {
 	if s.archived() {
 		if !exists(s.file) {
 			return fmt.Errorf("会话在归档盘上，请先接上移动硬盘：%s", s.file)
@@ -188,7 +188,7 @@ func prepare(x *index, s *session) error {
 		return err
 	}
 	if sp.tree == "" {
-		fmt.Fprintf(os.Stderr, "原目录已删且无法重建，改在 %s 打开\n", sp.dir)
+		fmt.Fprintf(warn, "原目录已删且无法重建，改在 %s 打开\n", sp.dir)
 		s.cwd = sp.dir
 		return nil
 	}
@@ -211,7 +211,7 @@ func prepare(x *index, s *session) error {
 	if err != nil {
 		return fmt.Errorf("重建工作树失败：%s", msg)
 	}
-	fmt.Fprintf(os.Stderr, "已重建工作树 %s（%s）\n", sp.tree, sp.ref)
+	fmt.Fprintf(warn, "已重建工作树 %s（%s）\n", sp.tree, sp.ref)
 	s.cwd = sp.dir
 	return os.MkdirAll(s.cwd, 0o755) // 会话可能开在工作树里未跟踪的子目录
 }
@@ -249,25 +249,26 @@ func resumeCommand(s *session) []string {
 	return []string{envOr("SHELL", "/bin/sh"), "-l"} // 没有会话的工作树
 }
 
-func resume(x *index, s *session, live map[string]running, inWindow bool) error {
+// 做了什么写到 out，目录有变写到 warn：选择器开着时不能直接往终端上打
+func resume(x *index, s *session, live map[string]running, inWindow bool, out, warn io.Writer) error {
 	if r, ok := live[s.id]; ok {
 		where, err := focus(r)
 		if err == nil {
-			fmt.Printf("正在跑，已切到 %s\n", where)
+			fmt.Fprintf(out, "正在跑，已切到 %s\n", where)
 		}
 		return err
 	}
 	if inWindow && !canOpen() {
 		return fmt.Errorf("这个终端不能由程序开新窗口。请在终端里运行 resume %s，回车恢复", s.id)
 	}
-	if err := prepare(x, s); err != nil {
+	if err := prepare(x, s, warn); err != nil {
 		return err
 	}
 	argv := resumeCommand(s)
 	if inWindow {
 		where, err := openWindow(s.cwd, cut(s.title, 24), argv)
 		if err == nil {
-			fmt.Printf("已在 %s 恢复：%s（%s）\n", where, cut(s.title, 24), s.cwd)
+			fmt.Fprintf(out, "已在 %s 恢复：%s（%s）\n", where, cut(s.title, 24), s.cwd)
 		}
 		return err
 	}

@@ -74,7 +74,8 @@ type ui struct {
 	targets  []target           // 屏幕上能点的地方
 	clicked  time.Time
 	picked   []*session
-	inWindow bool
+	opened   map[string]time.Time // 刚在新窗口恢复的
+	failed   map[string]string    // 会话 → 没能在新窗口恢复的原因
 	done     bool
 }
 
@@ -103,7 +104,8 @@ func pick(x *index, q string) error {
 
 func (scr *screen) picker(q string) *ui {
 	u := &ui{screen: scr, post: make(chan func(), 64), input: []rune(q), cur: len([]rune(q)), limit: 200,
-		marked: map[string]*session{}, notes: map[string]string{}, present: map[string]bool{}, stop: func() {}}
+		marked: map[string]*session{}, notes: map[string]string{}, present: map[string]bool{},
+		opened: map[string]time.Time{}, failed: map[string]string{}, stop: func() {}}
 	if wd, err := os.Getwd(); err == nil {
 		u.project = projectAt(wd)
 	}
@@ -111,8 +113,12 @@ func (scr *screen) picker(q string) *ui {
 }
 
 func (u *ui) resumePicked() error {
+	if len(u.picked) == 0 {
+		return nil
+	}
+	live := liveSessions(u.x.newest) // 选择器可能开了很久，重新看哪些在跑
 	for _, s := range u.picked {
-		if err := resume(u.x, s, u.live, u.inWindow || len(u.picked) > 1); err != nil {
+		if err := resume(u.x, s, live, len(u.picked) > 1, os.Stdout, os.Stderr); err != nil {
 			return err
 		}
 	}
@@ -572,6 +578,7 @@ func (u *ui) choose(inWindow bool) {
 		u.note = "这个终端不能由程序开新窗口"
 		return
 	}
+	var picked []*session
 	if u.view == 1 {
 		if u.sel >= len(u.groups) {
 			return
@@ -581,22 +588,63 @@ func (u *ui) choose(inWindow bool) {
 			u.show(0, g)
 			return
 		}
-		u.picked = []*session{{id: g.path, agent: "shell", cwd: g.path, branch: g.branch, title: filepath.Base(g.path)}}
+		picked = []*session{{id: g.path, agent: "shell", cwd: g.path, branch: g.branch, title: filepath.Base(g.path)}}
 	} else if len(u.marked) > 0 {
 		if len(u.marked) > 1 && !canOpen() {
 			u.note = "这个终端不能由程序开新窗口，一次只能恢复一个"
 			return
 		}
 		for _, s := range u.marked {
-			u.picked = append(u.picked, s)
+			picked = append(picked, s)
 		}
-		slices.SortFunc(u.picked, func(a, b *session) int { return cmp.Compare(b.t, a.t) })
+		slices.SortFunc(picked, func(a, b *session) int { return cmp.Compare(b.t, a.t) })
 	} else if u.sel < len(u.found) {
-		u.picked = []*session{u.found[u.sel]}
+		picked = []*session{u.found[u.sel]}
 	} else {
 		return
 	}
-	u.inWindow, u.done = inWindow, true
+	if inWindow {
+		u.open(picked)
+		return
+	}
+	u.picked, u.done = picked, true
+}
+
+// 在新窗口恢复，选择器留着接着挑
+func (u *ui) open(list []*session) {
+	// 按住 Ctrl-O 会连发，这时 agent 可能还没出现在进程表里，会重复打开
+	list = slices.DeleteFunc(list, func(s *session) bool { return time.Since(u.opened[s.id]) < 5*time.Second })
+	if len(list) == 0 {
+		return
+	}
+	u.note = "正在新窗口恢复…"
+	u.draw()
+	live := liveSessions(u.x.newest)
+	for i, s := range list {
+		var out, warn strings.Builder
+		copied := *s // 恢复时会改目录和文件，列表里的保持原样
+		if err := resume(u.x, &copied, live, true, &out, &warn); err != nil {
+			u.failed[s.id] = oneLine(err.Error())
+			u.note = "恢复失败：" + u.failed[s.id]
+			break
+		}
+		delete(u.failed, s.id)
+		delete(u.marked, s.id)
+		u.opened[s.id] = time.Now()
+		if u.note = oneLine(out.String() + warn.String()); len(list) > 1 {
+			u.note = fmt.Sprintf("已恢复 %d 个会话", i+1)
+		}
+		if g := u.groupOf(s.cwd); g != nil && g.gone {
+			g.gone = !exists(g.path)
+		}
+	}
+	clear(u.present) // 工作树可能刚重建
+	x := u.x
+	go func() { // agent 启动要一会儿，晚点再标成在跑
+		time.Sleep(time.Second)
+		live := liveSessions(x.newest)
+		u.post <- func() { u.live = live }
+	}()
 }
 
 // 输入框里写着只看哪种 agent；没写、写了几个都返回空
@@ -789,7 +837,7 @@ func (u *ui) tabs(w int) string {
 		r.put(style, icon+place(u.in.path), w-r.at)
 		r.put(dim, "  Esc 返回", w-r.at)
 	}
-	style, right := dim, first(u.progress, u.note)
+	style, right := dim, first(u.note, u.progress)
 	if right == "" && len(u.marked) > 0 {
 		style, right = hot, fmt.Sprintf("已选 %d 个", len(u.marked))
 	}
@@ -1112,9 +1160,15 @@ func (u *ui) preview(w, h int, terms []string) []string {
 		r.put(dim, "── "+name+" "+strings.Repeat("─", max(0, w-width(name)-4)), w)
 		out = append(out, "", r.String())
 	}
+	failure := func(id string) { // 顶栏放不下完整的原因
+		if why := u.failed[id]; why != "" {
+			field("失败", why, red)
+		}
+	}
 	if u.view == 1 {
 		g := u.groups[u.sel]
 		add("1", place(g.path), 2)
+		failure(g.path)
 		field("类型", map[bool]string{true: "主仓", false: "工作树"}[g.path == g.repo], green)
 		field("目录", g.path, "")
 		field("仓库", first(g.repo, "未知"), "")
@@ -1149,6 +1203,7 @@ func (u *ui) preview(w, h int, terms []string) []string {
 	if !compact || turns[0].text != s.title {
 		add("1", s.title, 3)
 	}
+	failure(s.id)
 	for _, m := range matches {
 		field("近似", m.typed+" → "+m.word, fuzzyStyle)
 	}

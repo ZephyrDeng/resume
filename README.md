@@ -59,7 +59,7 @@ The **sessions** tab lists conversations; the **worktrees** tab lists checkouts,
 | Key | Action |
 |---|---|
 | Enter | Resume here; if the session is already running, switch to it |
-| Ctrl-O | Resume in a new window or tab |
+| Ctrl-O | Resume in a new window or tab and keep the picker open; if the session is already running, switch to it |
 | Tab | Select several, then Enter opens each in its own window |
 | Ctrl-Y | Open suggestions, ↑↓ to choose, Tab to accept, Esc to cancel |
 | Ctrl-T | Sessions / worktrees |

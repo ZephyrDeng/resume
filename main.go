@@ -193,7 +193,7 @@ func openAll(x *index, ids []string, live map[string]running, inWindow bool) err
 		if err != nil {
 			return err
 		}
-		if err := resume(x, s, live, inWindow); err != nil {
+		if err := resume(x, s, live, inWindow, os.Stdout, os.Stderr); err != nil {
 			return err
 		}
 	}

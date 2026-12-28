@@ -528,8 +528,36 @@ func Test选择器里切到工作树再进会话(t *testing.T) {
 	out := w.pick("", until+"工作树 4", views, until+"T9-lonely", "T1-recorded", until+"目录已删", enter, until+"Esc 返回", until+"记了分支的树", enter)
 	w.match(out, "已重建工作树 .*T1-recorded")
 	w.match(out, "假的 claude --resume "+id(3))
-	w.match(w.pick("", until+"工作树 4", views, "lonely", until+"无会话", "\x0f"), "已在 Rex 恢复：T9-lonely")
+	w.match(w.pick("", until+"工作树 4", views, "lonely", until+"无会话", "\x0f", until+"已在 Rex 恢复", "\x1b"), "已在 Rex 恢复：T9-lonely")
 	w.match(w.rexLog(), "-c "+w.trees+"/T9-lonely .*sh -l")
+}
+
+func Test在新窗口恢复后留在选择器(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.run()
+	const inWindow, erase, quit = "\x0f", "\x15", "\x1b"
+	opened := func() int {
+		b, _ := os.ReadFile(w.home + "/rex.log")
+		return strings.Count(string(b), "window new")
+	}
+	// 连发的 Ctrl-O 只开一次；接着搜、接着开；在跑的切过去
+	out := w.pick("画架构图", until+"画架构图", inWindow+inWindow+inWindow, until+"已在 Rex 恢复：画架构图",
+		erase+"修登录", until+"T2-login-fix", inWindow, until+"已在 Rex 恢复：修登录",
+		erase+"订单", until+"排查 100%_失败", inWindow, until+"正在跑，已切到 Rex「工作」", quit)
+	w.equal(opened(), 2)
+	w.equal(exists(w.trees+"/T2-login-fix"), true)
+	if strings.Contains(out, "假的 ") {
+		t.Error("不应在当前终端恢复")
+	}
+	// 多选也留下
+	w.pick("", until+"画架构图", "\t\t", until+"已选 2 个", inWindow, until+"已恢复 2 个会话", quit)
+	w.equal(opened(), 4)
+	// 开不了就说明原因，仍可回车恢复
+	w.write(w.home+"/bin/rex", "#!/bin/sh\necho 连不上服务 >&2\nexit 1\n")
+	w.env = append(w.env, "PATH="+w.home+"/bin:"+fakes+":"+os.Getenv("PATH"))
+	out = w.pick("画架构图", until+"画架构图", inWindow, until+"恢复失败：rex：连不上服务", "\r")
+	w.match(out, "假的 agy --conversation "+id(6))
 }
 
 func Test选择器停顿后自动重排(t *testing.T) {
