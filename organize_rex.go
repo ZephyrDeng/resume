@@ -356,11 +356,11 @@ var defaultWindow = lazyPattern(`(?i)^(Window [0-9a-f]{8}|shell|zsh|bash|codex|c
 var defaultSession = lazyPattern(`^([a-z]+-[a-z]+|shell|codex|claude|pi|agy)$`)
 
 func (o *organizer) auto(w rexWindow, s rexSession) bool {
-	return o.state[w.ID] != "manual" && (o.state[w.ID] == digest(w.Label) || defaultWindow().MatchString(w.Label) || w.Label == o.terminal(s.Label))
+	return o.force || o.state[w.ID] != "manual" && (o.state[w.ID] == digest(w.Label) || defaultWindow().MatchString(w.Label) || w.Label == o.terminal(s.Label))
 }
 
 func (o *organizer) eligible(s rexSession) bool {
-	return s.repo.name != "" && o.state[s.ID] != "manual" && (s.Label == s.repo.name || defaultSession().MatchString(s.Label) || o.state[s.ID] == digest(s.Label))
+	return s.repo.name != "" && (o.force || o.state[s.ID] != "manual" && (s.Label == s.repo.name || defaultSession().MatchString(s.Label) || o.state[s.ID] == digest(s.Label)))
 }
 
 type change struct {
@@ -465,9 +465,9 @@ func (o *organizer) plan(sessions []rexSession) []change {
 				c.windows[j].request = ""
 				continue
 			}
-			if w.request != "" && o.state["model:"+w.ID] == digest(w.ID+w.request) {
+			if !o.force && w.request != "" && o.state["model:"+w.ID] == digest(w.ID+w.request) {
 				c.windows[j].origin = "keep"
-			} else if w.name != "" && (o.state[w.ID] == "" || w.origin != "fallback") {
+			} else if w.name != "" && (o.state[w.ID] == "" && (!o.force || defaultWindow().MatchString(w.Label)) || w.origin != "fallback") {
 				c.windows[j].Label = w.name
 			}
 		}

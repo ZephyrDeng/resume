@@ -25,7 +25,7 @@ func (o *organizer) batch(plan []change) (batch suggestions) {
 				continue
 			}
 			key := digest(w.ID + w.request)
-			if o.state["model:"+w.ID] == key || o.tried[w.ID] == key {
+			if (!o.force && o.state["model:"+w.ID] == key) || o.tried[w.ID] == key {
 				continue
 			}
 			sid, label := c.ID, c.Windows[i].Label

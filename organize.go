@@ -117,10 +117,10 @@ func (n naming) terminal(name string) string {
 }
 
 type organizer struct {
-	ctx                         context.Context
-	log                         report
-	noMove, noCleanup, noRename bool
-	rex                         func(any, ...string) error
+	ctx                                context.Context
+	log                                report
+	noMove, noCleanup, noRename, force bool
+	rex                                func(any, ...string) error
 	naming
 	mode, model string
 	known       map[string]rexSession
@@ -153,7 +153,7 @@ func organize(args []string) error {
 		fmt.Fprintln(fs.Output(), `resume --rename [apply|watch] [--model haiku|pi:provider/model]   默认预览
 resume --rename watch [--interval 60]
   [--terminal rex|tmux|kitty|wezterm|ghostty|terminal|iterm2] [--take-over-tmux]
-  [--rename-only|--cleanup-only] [--labels=false] [--move=false] [--cleanup=false] [--verbose]
+  [--rename-only|--cleanup-only] [--labels=false] [--move=false] [--cleanup=false] [--force] [--verbose]
 resume --rename new [-c DIR] [--name SESSION] [--window TITLE] [-- COMMAND ...]
 
 默认整理当前终端，认不出时用 Rex，--terminal 可指定。--rename-only 只改名，跳过迁移和清理。--verbose 显示跳过原因和可补名的窗口数。
@@ -164,7 +164,7 @@ Rex 窗口缺少可用标题时，可用 Claude Code 或 pi 补名。预览也�
 	}
 	var name, window, cwd string
 	var interval int
-	var only, inspectEmpty, move, cleanup, rename, verbose, takeOver bool
+	var only, inspectEmpty, move, cleanup, rename, verbose, takeOver, force bool
 	terminal := fs.String("terminal", "", "terminal")
 	if mode == "new" {
 		fs.StringVar(&cwd, "c", ".", "directory")
@@ -179,6 +179,7 @@ Rex 窗口缺少可用标题时，可用 Claude Code 或 pi 补名。预览也�
 		fs.BoolVar(&move, "move", true, "move idle windows")
 		fs.BoolVar(&cleanup, "cleanup", true, "check emptied sources for safe cleanup")
 		fs.BoolVar(&verbose, "verbose", false, "show individual skips")
+		fs.BoolVar(&force, "force", false, "override manual labels and cached model titles")
 		fs.StringVar(&model, "model", model, "model")
 		if mode == "watch" {
 			fs.IntVar(&interval, "interval", 60, "seconds")
@@ -230,10 +231,10 @@ Rex 窗口缺少可用标题时，可用 Claude Code 或 pi 补名。预览也�
 		}
 		move, rename = false, false
 	}
-	if only && !rename || !rename && model != "" {
-		return errors.New("改名参数冲突，请检查 --labels、--rename-only 和 --model")
+	if only && !rename || !rename && (model != "" || force) || force && mode == "watch" {
+		return errors.New("改名参数冲突，请检查 --labels、--rename-only、--model、--force 和 watch")
 	}
-	o.noMove, o.noCleanup, o.noRename = only || !move, only || !cleanup, !rename
+	o.noMove, o.noCleanup, o.noRename, o.force = only || !move, only || !cleanup, !rename, force
 	o.log.verbose = verbose
 	if *terminal != "rex" {
 		if mode == "new" || model != "" || !rename {

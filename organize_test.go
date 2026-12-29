@@ -651,3 +651,61 @@ func TestRejectedCodexTitleCanUseVerifiedRequest(t *testing.T) {
 		}
 	}
 }
+
+func TestOrganizeForce(t *testing.T) {
+	w := newWorld(t)
+	w.match(w.run("--rename", "watch", "--force").stderr, "改名参数冲突")
+	w.match(w.run("--rename", "--force", "--labels=false").stderr, "改名参数冲突")
+	w.match(w.run("--rename", "--force", "--cleanup-only").stderr, "改名参数冲突")
+
+	repo := project{"repo", "demo"}
+	manual := rexSession{ID: "session:" + idA, Label: "Custom Session", repo: repo, Windows: []rexWindow{
+		{ID: "window:" + idA, Label: "Custom Title", hint: hint{name: "Login flow", origin: "codex", request: requestFixture}},
+		{ID: "window:" + idB, Label: "Keep Me", hint: hint{name: "Codex 开发", origin: "fallback"}},
+		{ID: "window:" + idC, Label: "shell", hint: hint{name: "Codex 开发", origin: "fallback"}},
+	}}
+	excluded := rexSession{ID: "session:" + idB, Label: "Shared", Windows: []rexWindow{{ID: "window:" + idB, Label: "shell"}}}
+	conflicted := rexSession{ID: "session:" + idC, Label: "Custom", repo: repo, Windows: []rexWindow{{ID: "window:" + idC, Label: "Other task"}}}
+
+	state := map[string]string{
+		manual.ID:                       "manual",
+		"model:" + manual.Windows[0].ID: digest(manual.Windows[0].ID + requestFixture),
+	}
+	n := naming{Conflict: []string{"Other"}}
+	normal := organizer{state: state, naming: n}
+	if p := normal.plan([]rexSession{manual, excluded, conflicted}); p[0].changed() || p[1].changed() || p[2].changed() {
+		t.Fatalf("normal mode should skip manual/excluded/conflicted: %+v", p)
+	}
+	forced := organizer{state: state, force: true, naming: n}
+	if !forced.auto(manual.Windows[0], manual) || !forced.eligible(manual) {
+		t.Fatal("force must bypass auto/eligible manual checks")
+	}
+	plan := forced.plan([]rexSession{manual, excluded, conflicted})
+	if !plan[0].eligible || plan[0].name != "demo" ||
+		plan[0].windows[0].Label != "Login flow" || plan[0].windows[0].origin == "keep" ||
+		plan[0].windows[1].Label != "Keep Me" || plan[0].windows[2].Label != "Codex 开发" {
+		t.Fatalf("unexpected forced plan: %+v", plan[0])
+	}
+	if len(forced.batch(plan)) != 1 || plan[1].changed() || plan[2].changed() {
+		t.Fatalf("force should re-queue model title and keep exclude/conflict guards: %+v", plan)
+	}
+
+	fakeSystem(t, fake{proc: p(40, 1, "", "ghostty")}, fake{proc: p(41, 40, "/dev/ttys001", "login")}, fake{proc: p(42, 41, "/dev/ttys001", "zsh")})
+	dir := home
+	system.cwd = func(pid int) string {
+		if pid == 41 {
+			return ""
+		}
+		return dir + "/demo"
+	}
+	put(t, "demo/.git/HEAD", "ref: refs/heads/main")
+	fakeCommand(t, map[string]string{"osascript": "uid\t/dev/ttys001\tCustom\t."})
+	tabNormal := organizer{state: map[string]string{}}
+	if err := tabNormal.tabRound("ghostty", false); err != nil || tabNormal.log.reasons["手动设置的标题"] != 1 {
+		t.Fatalf("expected manual tab skip: %v %+v", err, tabNormal.log)
+	}
+	tabForced := organizer{state: map[string]string{}, force: true}
+	if err := tabForced.tabRound("ghostty", false); err != nil || tabForced.log.planned != 1 {
+		t.Fatalf("expected forced tab plan: %v %+v", err, tabForced.log)
+	}
+}
