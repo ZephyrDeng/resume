@@ -123,6 +123,7 @@ type organizer struct {
 	rex                                func(any, ...string) error
 	naming
 	mode, model string
+	nextWindow  string
 	known       map[string]rexSession
 	state       map[string]string
 	pending     chan suggestions
@@ -150,13 +151,16 @@ func organize(args []string) error {
 	}
 	fs := flag.NewFlagSet("resume --rename", flag.ContinueOnError)
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), `resume --rename [apply|watch] [--model haiku|pi:provider/model]   默认预览
+		fmt.Fprintln(fs.Output(), `resume --rename [apply] [--force]   默认预览
 resume --rename watch [--interval 60]
+  [--model haiku|pi:provider/model]
   [--terminal rex|tmux|kitty|wezterm|ghostty|terminal|iterm2] [--take-over-tmux]
-  [--rename-only|--cleanup-only] [--labels=false] [--move=false] [--cleanup=false] [--force] [--verbose]
+  [--rename-only|--cleanup-only] [--labels=false] [--move=false] [--cleanup=false] [--verbose]
 resume --rename new [-c DIR] [--name SESSION] [--window TITLE] [-- COMMAND ...]
 
 默认整理当前终端，认不出时用 Rex，--terminal 可指定。--rename-only 只改名，跳过迁移和清理。--verbose 显示跳过原因和可补名的窗口数。
+--force 仅用于预览和 apply，可覆盖手工标题，配合 --model 刷新已缓存的标题。手工命名的 Rex 会话仍不参与归并。
+每次最多补名 12 个窗口，成功执行后可重复命令继续下一批。预览不推进进度。
 Rex 窗口缺少可用标题时，可用 Claude Code 或 pi 补名。预览也会发送筛查后的短请求，可能产生费用。
   resume --rename --rename-only --model haiku
   resume --rename apply --rename-only --model haiku
@@ -231,8 +235,11 @@ Rex 窗口缺少可用标题时，可用 Claude Code 或 pi 补名。预览也�
 		}
 		move, rename = false, false
 	}
-	if only && !rename || !rename && (model != "" || force) || force && mode == "watch" {
-		return errors.New("改名参数冲突，请检查 --labels、--rename-only、--model、--force 和 watch")
+	if force && (mode == "watch" || !rename) {
+		return errors.New("改名参数冲突，--force 不能与 watch、--labels=false 或 --cleanup-only 同用")
+	}
+	if !rename && (only || model != "") {
+		return errors.New("改名参数冲突，请检查 --labels、--rename-only 和 --model")
 	}
 	o.noMove, o.noCleanup, o.noRename, o.force = only || !move, only || !cleanup, !rename, force
 	o.log.verbose = verbose

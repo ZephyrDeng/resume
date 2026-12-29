@@ -20,7 +20,7 @@ func completion(shell []string) error {
 	cases := [][2]string{
 		{"*--terminal", "rex tmux wezterm kitty ghostty iterm2 terminal"},
 		{"*--model", "haiku pi:"}, {"*--rename new*", "--cwd -c --name --window --"},
-		{"*--rename watch*", options + " --interval"}, {"*--rename apply*", options}, {"*--rename*", "apply watch new " + options},
+		{"*--rename watch*", options + " --interval"}, {"*--rename apply*", options + " --force"}, {"*--rename*", "apply watch new " + options + " --force"},
 		{"*--saved save *", top[strings.Index(top, "agent:"):]}, {"*--saved edit *", top[strings.Index(top, "agent:"):]},
 		{"*--saved run*", "--json"}, {"*--saved*", "list save edit delete run"},
 		{"*--completion*", "bash zsh fish"}, {"*--images*", "--json --ocr --similar --session --describe --semantic --refresh"},

@@ -241,7 +241,9 @@ resume --rename watch --model haiku     # optional asynchronous naming
 
 **Rename only** with `resume --rename --rename-only` to preview and `resume --rename apply --rename-only` to apply. This bypasses both transfers and cleanup. Rex defaults to labels, transfers from idle sources to the preferred session in the same repository, and checking emptied sources. Run `resume --rename --cleanup-only --verbose` to inspect existing empty sessions without moving or renaming anything. Disable the default steps independently with `--labels=false`, `--move=false` or `--cleanup=false`. Transfers recheck revisions, destination and each split's process, directory and activity. Existing processes keep their old `REX_SESSION`. Rex 1.0.1 lacks conditional atomic deletion, so the organizer retains even empty sources and explains why. Detached blocks are always retained.
 
-Reports show old and new names and transfer destinations. Success requires an acknowledgement and consistent independent read-back. Partial or unconfirmed writes return an error. No-op reports summarize skip reasons. Add `--verbose` for individual IDs. Explicit names from `new` and observed manual edits are protected. Review the preview, especially on first use when two lowercase words joined by a hyphen can look like a generated Rex name.
+Reports show old and new names and transfer destinations. Success requires an acknowledgement and consistent independent read-back. Partial or unconfirmed writes return an error. No-op reports summarize skip reasons. Add `--verbose` for individual IDs. By default, explicit names from `new` and observed manual edits are protected. Review the preview, especially on first use when two lowercase words joined by a hyphen can look like a generated Rex name.
+
+**Replace manual titles once.** Preview all eligible sessions, windows or tabs in the target terminal with `resume --rename --force --rename-only`. Run `resume --rename apply --force --rename-only` to apply. Manually named Rex sessions stay separate even after renaming. Without `--rename-only`, other Rex sessions can still exchange windows. If Rex reports a layout or label change during a forced run, preview again. `--force` is unavailable with `watch`, `new`, `--labels=false` or `--cleanup-only`.
 
 ### Other terminals
 
@@ -260,7 +262,9 @@ pi --list-models                              # use pi:provider/model in place o
 
 Only `--model` enables inference. Windows need both a missing title and a verified request that passes screening. The command reports when there are no eligible requests. Preview and apply call the model separately, so both can incur charges and the proposed names can differ. The selected CLI receives up to 12 verified, screened requests of 8–180 characters per batch. Screening can miss sensitive information. One-shot commands wait up to 20 seconds for one batch.
 
-Watch applies local changes first and checks each result against the current window and request. Applied runs track label hashes and successful request hashes in `~/.local/state/rex-rename/labels.json`. A preview does not save results. A new run can retry a failed request. Watch avoids retrying the same request in a loop.
+Add `--force` to `--model` to refresh cached titles as well. An existing model title for the same request stays in place until a valid replacement arrives. With more than 12 candidates, the command reports how many remain. Repeat the same `apply` command to continue in window ID order. Only a successful apply with at least one accepted answer advances the batch. Preview leaves it unchanged.
+
+Watch applies local changes first and checks each result against the current window and request. Applied runs track label hashes, successful request hashes and the next window ID for a forced refresh in `~/.local/state/rex-rename/labels.json`. A preview does not save results. A new run can retry a failed request. Watch avoids retrying the same request in a loop.
 
 Optional `~/.config/resume/organize.json` settings apply only to the organizer.
 
