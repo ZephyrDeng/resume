@@ -271,6 +271,22 @@ func TestOrganizeRex(t *testing.T) {
 	if exists(filepath.Join(home, ".cache", "resume")) {
 		t.Fatal("opened index")
 	}
+
+	// 同样的并发修改，强制模式不能按新快照重试。
+	views, writes, label, window = 0, 0, "Pinned", "shell"
+	forced := organizer{ctx: t.Context(), mode: "apply", force: true, known: map[string]rexSession{}, rex: o.rex}
+	if err := forced.round(nil, nil); !errors.Is(err, errRevision) || writes != 0 || views != 2 {
+		t.Fatalf("force retried a stale plan: %v, writes=%d, views=%d", err, writes, views)
+	}
+	if _, err := forced.inventory(nil); !errors.Is(err, errRevision) {
+		t.Fatalf("model rescan accepted changed labels: %v", err)
+	}
+	// 新一轮允许覆盖已有名称，读回后仍保留手动会话的隔离。
+	clear(forced.known)
+	window = "Pinned tab"
+	if err := forced.round(nil, nil); err != nil || writes != 1 || forced.state[sid] != "manual" {
+		t.Fatalf("force lost session protection: %v, writes=%d, state=%v", err, writes, forced.state)
+	}
 }
 
 func TestOrganizeIsolatedCLI(t *testing.T) {
@@ -649,5 +665,115 @@ func TestRejectedCodexTitleCanUseVerifiedRequest(t *testing.T) {
 		if (h.request == requestFixture) != (prompt == requestFixture) {
 			t.Fatal("unexpected request", h)
 		}
+	}
+}
+
+func TestOrganizeForceCLI(t *testing.T) {
+	w := newWorld(t)
+	w.match(w.run("--rename", "watch", "--force").stderr, "改名参数冲突")
+	w.match(w.run("--rename", "--force", "--labels=false").stderr, "改名参数冲突")
+	w.match(w.run("--rename", "--force", "--cleanup-only").stderr, "改名参数冲突")
+	w.match(w.run("--rename", "--help").stderr, "--force 仅用于预览和 apply")
+	for _, shell := range []string{"bash", "zsh", "fish"} {
+		w.equal(strings.Count(w.run("--completion", shell).stdout, "--force"), 2)
+	}
+}
+
+func TestOrganizeForce(t *testing.T) {
+	repo := project{"repo", "demo"}
+	manual := rexSession{ID: "session:" + idA, Label: "Custom Session", repo: repo, Windows: []rexWindow{
+		{ID: "window:" + idA, Label: "Custom Title", hint: hint{name: "Login flow", origin: "codex"}},
+		{ID: "window:" + idB, Label: "Keep Me", hint: hint{name: "Codex 开发", origin: "fallback"}},
+		{ID: "window:" + idC, Label: "shell", hint: hint{name: "Codex 开发", origin: "fallback"}},
+	}}
+	excluded := rexSession{ID: "session:" + idB, Label: "Shared", Windows: []rexWindow{{ID: "e", Label: "shell"}}}
+	conflicted := rexSession{ID: "session:" + idC, Label: "Custom", repo: repo, Windows: []rexWindow{{ID: "c", Label: "Other task"}}}
+	other := rexSession{ID: "other", Label: "demo", repo: repo, Windows: []rexWindow{
+		{ID: "w", Label: "demo terminal", hint: hint{name: "Codex 开发", origin: "fallback"}},
+	}}
+
+	state := map[string]string{manual.ID: "manual", manual.Windows[0].ID: "manual"}
+	n := naming{Conflict: []string{"Other"}}
+	normal := organizer{state: state, naming: n}
+	if p := normal.plan([]rexSession{manual, excluded, conflicted}); p[0].changed() || p[1].changed() || p[2].changed() {
+		t.Fatalf("normal mode should skip manual/excluded/conflicted: %+v", p)
+	}
+	forced := organizer{state: state, force: true, naming: n}
+	plan := forced.plan([]rexSession{manual, excluded, conflicted, other})
+	if !plan[0].eligible || plan[0].name != "demo" ||
+		plan[0].windows[0].Label != "Login flow" ||
+		plan[0].windows[1].Label != "Keep Me" || plan[0].windows[2].Label != "Codex 开发" {
+		t.Fatalf("unexpected forced plan: %+v", plan[0])
+	}
+	if plan[1].changed() || plan[2].changed() || plan[3].windows[0].Label != "Codex 开发" || plan[3].dest != "" {
+		t.Fatalf("unexpected forced grouping or window title: %+v", plan)
+	}
+	other.busy = true
+	if p := forced.plan([]rexSession{manual, other}); p[0].dest != "" || p[1].dest != "" {
+		t.Fatal("manual session joined a transfer", p)
+	}
+}
+
+func TestOrganizeForceModel(t *testing.T) {
+	o := organizer{force: true, model: "haiku", state: map[string]string{}}
+	s := rexSession{ID: "s", Label: "demo", repo: project{"repo", "demo"}}
+	for i := range 13 {
+		w := rexWindow{ID: fmt.Sprintf("w%02d", i), Label: titleFixture, hint: hint{"订单", "keyword", requestFixture}}
+		o.state["model:"+w.ID] = digest(w.ID + w.request)
+		o.state[w.ID] = digest(w.Label)
+		s.Windows = append(s.Windows, w)
+	}
+	plan := o.plan([]rexSession{s})
+	batch := o.batch(plan)
+	if len(batch) != 12 || batch[0].wid != "w00" || o.state["force-next"] != "" {
+		t.Fatal("wrong preview batch", batch)
+	}
+	for i := range batch {
+		batch[i].text = ""
+	}
+	o.useAnswers(plan, batch)
+	o.remember(plan)
+	if plan[0].changed() || o.state["force-next"] != "" {
+		t.Fatal("failed refresh changed titles or skipped the batch")
+	}
+	batch[0].text = "刷新订单同步"
+	o.useAnswers(plan, batch)
+	o.remember(plan)
+	if plan[0].windows[0].Label != batch[0].text || plan[0].windows[12].Label != titleFixture {
+		t.Fatal("only answered windows should change", plan)
+	}
+	slices.Reverse(s.Windows)
+	plan = o.plan([]rexSession{s})
+	last := o.batch(plan)
+	if len(last) != 1 || last[0].wid != "w12" {
+		t.Fatal("second batch", last)
+	}
+	last[0].text = "订单同步复查"
+	o.useAnswers(plan, last)
+	o.remember(plan)
+	o.force = false
+	if o.state["force-next"] != "" || len(o.batch(o.plan([]rexSession{s}))) != 0 {
+		t.Fatal("stale batch cursor or repeated model request")
+	}
+}
+
+func TestOrganizeForceTab(t *testing.T) {
+	fakeSystem(t, fake{proc: p(40, 1, "", "ghostty")}, fake{proc: p(41, 40, "/dev/ttys001", "login")}, fake{proc: p(42, 41, "/dev/ttys001", "zsh")})
+	dir := home
+	system.cwd = func(pid int) string {
+		if pid == 41 {
+			return ""
+		}
+		return dir + "/demo"
+	}
+	put(t, "demo/.git/HEAD", "ref: refs/heads/main")
+	fakeCommand(t, map[string]string{"osascript": "uid\t/dev/ttys001\tCustom\t."})
+	tabNormal := organizer{state: map[string]string{}}
+	if err := tabNormal.tabRound("ghostty", false); err != nil || tabNormal.log.reasons["手动设置的标题"] != 1 {
+		t.Fatalf("expected manual tab skip: %v %+v", err, tabNormal.log)
+	}
+	tabForced := organizer{state: map[string]string{}, force: true}
+	if err := tabForced.tabRound("ghostty", false); err != nil || tabForced.log.planned != 1 {
+		t.Fatalf("expected forced tab plan: %v %+v", err, tabForced.log)
 	}
 }

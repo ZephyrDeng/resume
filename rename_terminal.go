@@ -225,7 +225,7 @@ func (o *organizer) tabRound(app string, allowTmux bool) (err error) {
 			case !validLabel(t.want):
 				o.log.skip(id, "新名称无效")
 				continue
-			case !t.automatic && o.state[k] != digest(t.title):
+			case !o.force && !t.automatic && o.state[k] != digest(t.title):
 				o.log.skip(id, "手动设置的标题")
 				continue
 			case t.title == t.want:

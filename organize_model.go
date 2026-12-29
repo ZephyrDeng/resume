@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -15,17 +17,19 @@ import (
 type suggestion struct{ sid, wid, bid, label, key, text string }
 type suggestions []suggestion
 
+const modelBatchSize = 12
+
 func (o *organizer) batch(plan []change) (batch suggestions) {
 	for _, c := range plan {
 		if !c.eligible {
 			continue
 		}
 		for i, w := range c.windows {
-			if w.request == "" {
+			if w.request == "" || w.answered || w.origin == "keep" && !o.force {
 				continue
 			}
 			key := digest(w.ID + w.request)
-			if o.state["model:"+w.ID] == key || o.tried[w.ID] == key {
+			if o.tried[w.ID] == key {
 				continue
 			}
 			sid, label := c.ID, c.Windows[i].Label
@@ -33,10 +37,25 @@ func (o *organizer) batch(plan []change) (batch suggestions) {
 				sid, label = first(c.dest, sid), w.Label
 			}
 			batch = append(batch, suggestion{sid, w.ID, w.Focus, label, key, w.request})
-			if len(batch) == 12 {
+			if !o.force && len(batch) == modelBatchSize {
 				return batch
 			}
 		}
+	}
+	o.nextWindow = ""
+	if o.force && (len(batch) > modelBatchSize || len(batch) > 0 && o.state["force-next"] != "") {
+		// 窗口在会话间移动后，按稳定 ID 继续上次执行剩余的批次。
+		slices.SortFunc(batch, func(a, b suggestion) int { return strings.Compare(a.wid, b.wid) })
+		start := slices.IndexFunc(batch, func(a suggestion) bool { return a.wid >= o.state["force-next"] })
+		if start < 0 {
+			start = 0
+		}
+		end := min(start+modelBatchSize, len(batch))
+		fmt.Fprintf(os.Stderr, "强制补名 · 本批 %d–%d，共 %d 个窗口，剩余 %d 个\n", start+1, end, len(batch), len(batch)-end)
+		if end < len(batch) {
+			o.nextWindow = batch[end].wid
+		}
+		return batch[start:end]
 	}
 	return batch
 }
@@ -61,11 +80,20 @@ func (o *organizer) useAnswers(plan []change, answers suggestions) {
 	}
 }
 func (o *organizer) remember(plan []change) {
+	refreshed := false
 	for _, c := range plan {
 		for _, w := range c.windows {
 			if w.answered {
+				refreshed = true
 				o.state["model:"+w.ID] = digest(w.ID + w.request)
 			}
+		}
+	}
+	if o.force && refreshed {
+		if o.nextWindow == "" {
+			delete(o.state, "force-next")
+		} else {
+			o.state["force-next"] = o.nextWindow
 		}
 	}
 }

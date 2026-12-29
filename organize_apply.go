@@ -24,6 +24,14 @@ func (o *organizer) inventory(ids []string) ([]rexSession, error) {
 		return nil, err
 	}
 	if full {
+		// --force 只授权覆盖首次扫描时的标题，等待模型期间的新改动需重新预览。
+		if o.force && len(o.known) > 0 {
+			for _, s := range sessions {
+				if !s.sameView(o.known[s.ID]) {
+					return nil, fmt.Errorf("%w: %s", errRevision, s.ID)
+				}
+			}
+		}
 		clear(o.known)
 		alive := map[string]bool{}
 		for _, s := range sessions {
@@ -75,6 +83,12 @@ func (o *organizer) inventory(ids []string) ([]rexSession, error) {
 
 var errRevision = errors.New("Rex 布局已变化")
 
+func (s rexSession) sameView(other rexSession) bool {
+	return s.Revision == other.Revision && s.Label == other.Label && slices.EqualFunc(s.Windows, other.Windows, func(a, b rexWindow) bool {
+		return a.ID == b.ID && a.Label == b.Label && a.Focus == b.Focus
+	})
+}
+
 func (o *organizer) round(ids []string, answers suggestions) (out error) {
 	o.log = report{verbose: o.log.verbose}
 	defer func() { o.log.summary(o.mode, out) }()
@@ -108,7 +122,7 @@ func (o *organizer) round(ids []string, answers suggestions) (out error) {
 			o.explain(changes)
 			if o.mode != "" {
 				err = o.apply(changes)
-				if errors.Is(err, errRevision) && attempt == 0 {
+				if errors.Is(err, errRevision) && attempt == 0 && !o.force {
 					o.log = report{verbose: o.log.verbose}
 					attempt++
 					ids = nil
@@ -315,7 +329,7 @@ func (o *organizer) apply(plan []change) error {
 	}
 	for _, s := range before {
 		c := expected[s.ID]
-		if s.Revision != c.Revision || s.Label != c.Label || !slices.EqualFunc(s.Windows, c.Windows, func(a, b rexWindow) bool { return a.ID == b.ID && a.Label == b.Label && a.Focus == b.Focus }) {
+		if !s.sameView(c.rexSession) {
 			return fmt.Errorf("%w: %s", errRevision, s.ID)
 		}
 	}
@@ -400,7 +414,12 @@ func (o *organizer) apply(plan []change) error {
 					err = errors.Join(err, fmt.Errorf("读回结果与预期不符，%s", id))
 				}
 			case kind == "rename":
-				o.state[id] = digest(op.Label)
+				if op.WID == "" && o.force && !o.eligible(expected[op.SID].rexSession) {
+					// 即使已经改成项目名，下次整理也不能自动归并原来的手工会话。
+					o.state[id] = "manual"
+				} else {
+					o.state[id] = digest(op.Label)
+				}
 			}
 			o.log.change(status, kind, id, from, to)
 		}

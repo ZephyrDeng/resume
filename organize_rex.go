@@ -294,7 +294,7 @@ func (o *organizer) evidence(ids []string, projects map[string]project) ([]rexSe
 			for _, layer := range w.Layers {
 				for _, b := range layer.Blocks {
 					found = found || b.ID == w.Focus
-					probes = append(probes, &probe{blockQuery: blockQuery{s.ID, b.ID, b.Host, b.ID == w.Focus && o.auto(*w, *s)}, win: w})
+					probes = append(probes, &probe{blockQuery: blockQuery{s.ID, b.ID, b.Host, b.ID == w.Focus && (o.force || o.auto(*w, *s))}, win: w})
 				}
 			}
 			if !found {
@@ -421,6 +421,7 @@ func (o *organizer) plan(sessions []rexSession) []change {
 		for _, w := range s.Windows {
 			hasProject = hasProject || w.repo.name != ""
 		}
+		canGroup := o.eligible(s)
 		switch {
 		case len(s.Windows) == 0:
 			c.reason = "空会话"
@@ -428,7 +429,7 @@ func (o *organizer) plan(sessions []rexSession) []change {
 		case !hasProject:
 			c.reason = "项目未知、已排除或涉及多个项目"
 			continue
-		case s.repo.name != "" && !o.eligible(s):
+		case s.repo.name != "" && !canGroup && !o.force:
 			c.reason = "手动设置的会话名"
 			continue
 		}
@@ -455,7 +456,9 @@ func (o *organizer) plan(sessions []rexSession) []change {
 				continue
 			}
 			c.name, c.reason = s.repo.name, s.repo.name
-			groups[s.repo.key] = append(groups[s.repo.key], c)
+			if canGroup {
+				groups[s.repo.key] = append(groups[s.repo.key], c)
+			}
 		} else {
 			c.reason = "项目未知、已排除或涉及多个项目"
 		}
@@ -465,9 +468,10 @@ func (o *organizer) plan(sessions []rexSession) []change {
 				c.windows[j].request = ""
 				continue
 			}
+			// 刷新成功前保留已有模型标题，包括本批未选中的窗口。
 			if w.request != "" && o.state["model:"+w.ID] == digest(w.ID+w.request) {
 				c.windows[j].origin = "keep"
-			} else if w.name != "" && (o.state[w.ID] == "" || w.origin != "fallback") {
+			} else if w.name != "" && (w.origin != "fallback" || o.state[w.ID] == "" && o.auto(w, s)) {
 				c.windows[j].Label = w.name
 			}
 		}
